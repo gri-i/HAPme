@@ -1,5 +1,6 @@
 import {
   Cpu,
+  Download,
   FilePlus2,
   FolderPlus,
   Pause,
@@ -58,9 +59,19 @@ export const MainQueuePage: React.FC = () => {
     null
   );
 
-  // Modals
+  // Modals & Auto-Updater
   const [editOpen, setEditOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState("0.2.0");
+  const [availableUpdate, setAvailableUpdate] = useState<{
+    version: string;
+    notes: string | null;
+  } | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatingState, setUpdatingState] = useState<{
+    stage: "downloading" | "installing";
+    pct: number;
+  } | null>(null);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -85,6 +96,45 @@ export const MainQueuePage: React.FC = () => {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  const handleCheckUpdates = useCallback(async (silent = false) => {
+    if (!isTauriDesktop()) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await api.updaterCheck();
+      if (res.current_version) setAppVersion(res.current_version);
+      if (res.available && res.version) {
+        setAvailableUpdate({ version: res.version, notes: res.notes });
+      } else if (!silent) {
+        setBanner({ variant: "info", text: `HAPme v${res.current_version} is up to date.` });
+      }
+    } catch (err) {
+      if (!silent) {
+        setBanner({ variant: "warning", text: `Update check failed: ${String(err)}` });
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    setUpdatingState({ stage: "downloading", pct: 0 });
+    try {
+      await api.updaterInstall();
+    } catch (err) {
+      setUpdatingState(null);
+      setBanner({ variant: "error", text: `Update failed: ${String(err)}` });
+    }
+  }, []);
+
+  // Silent background update check shortly after launch
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const timer = window.setTimeout(() => {
+      handleCheckUpdates(true);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [handleCheckUpdates]);
 
   // Subscribe to live Rust GPU progress & status events + native OS drag-and-drop
   useEffect(() => {
@@ -122,6 +172,13 @@ export const MainQueuePage: React.FC = () => {
         setIsRunning(q.some((t) => t.status === "running"));
       });
     }).then((u) => unsubs.push(u));
+
+    listenEvent<{ stage: "downloading" | "installing"; pct: number }>(
+      "updater:progress",
+      (ev) => {
+        setUpdatingState({ stage: ev.stage, pct: ev.pct ?? 0 });
+      }
+    ).then((u) => unsubs.push(u));
 
     listenEvent<boolean>("queue:idle", () => {
       setIsRunning(false);
@@ -279,8 +336,46 @@ export const MainQueuePage: React.FC = () => {
           { id: "add-files", label: "Add Media", onClick: handlePickFiles },
           { id: "add-folder", label: "Add Folder", onClick: handlePickFolder },
           { id: "prefs", label: "Preferences & Rules", onClick: () => setPrefsOpen(true) },
+          {
+            id: "updates",
+            label: checkingUpdate ? "Checking Updates..." : "Check for Updates",
+            onClick: () => handleCheckUpdates(false),
+          },
         ]}
       />
+
+      {availableUpdate && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--td-select)] bg-[var(--td-select-bg)] px-3 py-1.5 text-xs">
+          <div className="flex items-center gap-2 text-[#f6e7b8]">
+            <Download className="h-3.5 w-3.5 text-[var(--td-select)] shrink-0" />
+            <span className="font-semibold">
+              HAPme v{availableUpdate.version} is available
+            </span>
+            {updatingState && (
+              <span className="font-mono text-2xs tabular-nums text-[var(--td-active)]">
+                {updatingState.stage === "installing"
+                  ? "Installing & restarting..."
+                  : `Downloading ${Math.round(updatingState.pct)}%`}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={Boolean(updatingState)}
+              onClick={handleInstallUpdate}
+            >
+              {updatingState ? "Updating..." : "Download & Restart"}
+            </Button>
+            {!updatingState && (
+              <Button variant="ghost" size="sm" onClick={() => setAvailableUpdate(null)}>
+                Later
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Action Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--td-divider)] bg-[var(--td-panel)] px-3 py-1.5">
@@ -602,6 +697,8 @@ export const MainQueuePage: React.FC = () => {
           </span>
         </div>
         <div className="flex items-center gap-2 text-[var(--td-muted)]">
+          <span>HAPme v{appVersion}</span>
+          <span className="text-[var(--td-border)]">|</span>
           <span>HAP · HAP Q · HAP R (BC7)</span>
           <span className="text-[var(--td-border)]">|</span>
           <span className="text-[var(--td-label)]">

@@ -324,4 +324,26 @@ export const api = {
   async preferencesSet(preferences: AppPreferences): Promise<AppPreferences> {
     return invoke<AppPreferences>("preferences_set", { preferences });
   },
+  async updaterCheck(): Promise<{
+    available: boolean;
+    current_version: string;
+    version: string | null;
+    notes: string | null;
+    date: string | null;
+  }> {
+    if (!isTauriDesktop()) {
+      return {
+        available: false,
+        current_version: "0.2.0",
+        version: null,
+        notes: null,
+        date: null,
+      };
+    }
+    return invoke("updater_check");
+  },
+  async updaterInstall(): Promise<boolean> {
+    if (!isTauriDesktop()) return false;
+    return invoke<boolean>("updater_install");
+  },
 };

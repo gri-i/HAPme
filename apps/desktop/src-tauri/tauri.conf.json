@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "HAPme",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "identifier": "com.hapme.encoder",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -29,6 +29,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "icon": [
       "icons/icon.png",
@@ -37,6 +38,17 @@
     ],
     "macOS": {
       "minimumSystemVersion": "12.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY2NjAwOEJGNDZDNDBEQTYKUldTbURjUkd2d2hnWnJYNmk1Sy9oVEhSZ2I2NW1tT0FQUFBzbFBVZzlkUVJkSEZ0d3RTbTFvOEcK",
+      "endpoints": [
+        "https://github.com/gri-i/HAPme/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

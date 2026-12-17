@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -843,8 +844,84 @@ fn preferences_set(
     Ok(preferences)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateCheckDto {
+    pub available: bool,
+    pub current_version: String,
+    pub version: Option<String>,
+    pub notes: Option<String>,
+    pub date: Option<String>,
+}
+
+#[tauri::command]
+async fn updater_check(app: AppHandle) -> Result<UpdateCheckDto, String> {
+    let current_version = app.package_info().version.to_string();
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await {
+        Ok(Some(upd)) => Ok(UpdateCheckDto {
+            available: true,
+            current_version,
+            version: Some(upd.version),
+            notes: upd.body,
+            date: upd.date.map(|d| d.to_string()),
+        }),
+        Ok(None) => Ok(UpdateCheckDto {
+            available: false,
+            current_version,
+            version: None,
+            notes: None,
+            date: None,
+        }),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+async fn updater_install(app: AppHandle) -> Result<bool, String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let Some(upd) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Ok(false);
+    };
+    let app_dl = app.clone();
+    let app_inst = app.clone();
+    let mut downloaded: u64 = 0;
+
+    upd.download_and_install(
+        move |chunk_len, content_len| {
+            downloaded += chunk_len as u64;
+            let pct = content_len
+                .filter(|&t| t > 0)
+                .map(|t| ((downloaded as f64 / t as f64) * 100.0).min(100.0) as f32)
+                .unwrap_or(0.0);
+            let _ = app_dl.emit(
+                "updater:progress",
+                serde_json::json!({
+                    "stage": "downloading",
+                    "downloaded": downloaded,
+                    "total": content_len,
+                    "pct": pct,
+                }),
+            );
+        },
+        move || {
+            let _ = app_inst.emit(
+                "updater:progress",
+                serde_json::json!({
+                    "stage": "installing",
+                    "pct": 100.0,
+                }),
+            );
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    app.restart();
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -875,6 +952,8 @@ fn main() {
             conditional_rules_save,
             preferences_get,
             preferences_set,
+            updater_check,
+            updater_install,
         ])
         .run(tauri::generate_context!())
         .expect("error while running HAPme");
