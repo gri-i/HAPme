@@ -1,0 +1,161 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================================
+ * TouchDesigner UI — Self-Contained Workstation Theme for HAPme
+ * ============================================================================ */
+:root {
+  /* TouchDesigner semantic tokens */
+  --td-canvas: #262626;
+  --td-grid: #343434;
+  --td-panel: #323232;
+  --td-header: #3d3d3d;
+  --td-surface-alt: #2b2b2b;
+  --td-field: #1e1e1e;
+  --td-hover: #454545;
+  --td-divider: #1a1a1a;
+  --td-border: #4b4b4b;
+  --td-text: #e6e6e6;
+  --td-label: #b4b4b4;
+  --td-muted: #7d7d7d;
+  --td-select: #e6b830;
+  --td-select-bg: #473d1e;
+  --td-active: #5ec467;
+  --td-warn: #e0a836;
+  --td-error: #d94848;
+  --td-mode-const: #5e5e5e;
+  --td-mode-expr: #52b3d9;
+  --td-mode-export: #5ec467;
+  --td-mode-bind: #b86ec7;
+  --td-op-comp: #7a7a7a;
+  --td-op-top: #8f62b5;
+  --td-op-chop: #4ea854;
+  --td-op-sop: #4397c4;
+  --td-op-mat: #bfa036;
+  --td-op-dat: #bd5282;
+  --td-op-pop: #cc6044;
+
+  /* App semantic roles mapped to TouchDesigner UI */
+  --color-bg: var(--td-canvas);
+  --color-surface: var(--td-panel);
+  --color-surface-elevated: var(--td-header);
+  --color-surface-inset: var(--td-field);
+  --color-border: var(--td-border);
+  --color-border-input: #585858;
+
+  --color-text: var(--td-text);
+  --color-text-muted: var(--td-label);
+  --color-text-disabled: var(--td-muted);
+
+  --color-accent: var(--td-select);
+  --color-accent-hover: #f0c84d;
+  --color-on-accent: #141414;
+  --color-link: var(--td-mode-expr);
+
+  --color-info: var(--td-mode-expr);
+  --color-info-surface: #1e313a;
+  --color-success: var(--td-active);
+  --color-success-surface: #253827;
+  --color-on-success: #111b12;
+  --color-warning: var(--td-warn);
+  --color-warning-surface: var(--td-select-bg);
+  --color-on-warning: #141414;
+  --color-danger: var(--td-error);
+  --color-danger-surface: #3d2020;
+  --color-on-danger: #ffffff;
+
+  /* Multicrop strokes aligned to TD operator families */
+  --color-crop-1: var(--td-op-pop);
+  --color-crop-2: var(--td-op-top);
+  --color-crop-3: var(--td-op-dat);
+  --color-crop-4: var(--td-op-chop);
+  --color-crop-5: var(--td-op-mat);
+  --color-crop-6: var(--td-op-sop);
+
+  /* Typography */
+  --font-sans: "Segoe UI", "Inter", "Noto Sans", system-ui, sans-serif;
+  --font-mono: "Consolas", "JetBrains Mono", "SFMono-Regular", monospace;
+  --text-2xs: 0.6875rem;
+  --leading-2xs: 0.875rem;
+  --text-xs: 0.75rem;
+  --leading-xs: 1rem;
+  --text-sm: 0.8125rem;
+  --leading-sm: 1.125rem;
+  --text-base: 0.875rem;
+  --leading-base: 1.25rem;
+  --text-lg: 1.125rem;
+  --leading-lg: 1.5rem;
+  --text-xl: 1.5rem;
+  --leading-xl: 1.875rem;
+  --text-display: 2.25rem;
+  --leading-display: 2.625rem;
+
+  /* Crisp workstation radii & elevation */
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-pill: 999px;
+  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.45);
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.65), 0 0 0 1px #4b4b4b;
+
+  /* Motion */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--td-canvas);
+    color: var(--td-text);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    line-height: 1.35;
+    -webkit-font-smoothing: antialiased;
+    color-scheme: dark;
+  }
+
+  :focus-visible {
+    outline: 1px solid var(--td-select);
+    outline-offset: 1px;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .alpha-checkerboard {
+    background-color: var(--td-field);
+    background-image:
+      linear-gradient(45deg, var(--td-panel) 25%, transparent 25%),
+      linear-gradient(-45deg, var(--td-panel) 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, var(--td-panel) 75%),
+      linear-gradient(-45deg, transparent 75%, var(--td-panel) 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--td-field);
+  }
+  *::-webkit-scrollbar-thumb {
+    background: #4b4b4b;
+    border-radius: 2px;
+    border: 1px solid var(--td-field);
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: #626262;
+  }
+}
+
+.td-network-bg {
+  background-color: var(--td-canvas);
+  background-image: radial-gradient(circle, var(--td-grid) 1px, transparent 1px);
+  background-size: 18px 18px;
+}

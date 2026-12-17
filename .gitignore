@@ -1,0 +1,19 @@
+# Build outputs
+/target/
+/apps/desktop/dist/
+/apps/desktop/node_modules/
+**/*.tsbuildinfo
+
+# Local runtime state & scratch media
+.hapme_data/
+.wolffish_data/
+*.mov
+*.mp4
+*.mkv
+*.wav
+*.log
+.DS_Store
+Thumbs.db
+
+# Internal planning/recon artifacts
+/replica/

@@ -1,0 +1,191 @@
+name: Release HAPme (Windows & macOS)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: false
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies & build UI
+        working-directory: apps/desktop
+        run: |
+          pnpm install --no-frozen-lockfile
+          pnpm build
+
+      - name: Build HAPme.exe & hap-cli.exe (release)
+        run: cargo build --release -p hapme -p hap-cli
+
+      - name: Install Tauri CLI & build Windows installers (NSIS / MSI)
+        working-directory: apps/desktop
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          cargo tauri build --bundles nsis,msi
+
+      - name: Package Windows release assets
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
+          if (-not $tag) { $tag = "v0.1.0" }
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+
+          # Portable ZIP containing standalone HAPme.exe + hap-cli.exe
+          $stage = "release-assets/stage-win"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/HAPme.exe" "$stage/HAPme.exe"
+          Copy-Item "target/release/hap-cli.exe" "$stage/hap-cli.exe"
+          Compress-Archive -Path "$stage/*" -DestinationPath "release-assets/HAPme-$tag-windows-x64-portable.zip" -Force
+          Remove-Item -Recurse -Force $stage
+
+          # Copy NSIS / MSI installers if produced
+          Get-ChildItem "target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "release-assets/HAPme-$tag-windows-x64-setup.exe"
+          }
+          Get-ChildItem "target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "release-assets/HAPme-$tag-windows-x64.msi"
+          }
+          Get-ChildItem release-assets | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hapme-windows-x64
+          path: release-assets/*
+
+  build-macos:
+    name: Build macOS Apple Silicon (arm64)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust (aarch64-apple-darwin)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Cargo & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies & build UI
+        working-directory: apps/desktop
+        run: |
+          pnpm install --no-frozen-lockfile
+          pnpm build
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build HAPme.app & .dmg (aarch64-apple-darwin)
+        working-directory: apps/desktop
+        run: cargo tauri build --target aarch64-apple-darwin --bundles app,dmg
+
+      - name: Build hap-cli (aarch64-apple-darwin)
+        run: cargo build --release -p hap-cli --target aarch64-apple-darwin
+
+      - name: Package macOS ARM64 release assets
+        shell: bash
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}"
+          TAG="${TAG:-v0.1.0}"
+          mkdir -p release-assets
+
+          # Copy .dmg installer
+          DMG_FILE=$(ls target/aarch64-apple-darwin/release/bundle/dmg/*.dmg 2>/dev/null | head -n 1 || true)
+          if [ -n "$DMG_FILE" ]; then
+            cp "$DMG_FILE" "release-assets/HAPme-${TAG}-macos-arm64.dmg"
+          fi
+
+          # Zip HAPme.app + hap-cli for direct portable use
+          mkdir -p release-assets/stage-mac
+          cp -R target/aarch64-apple-darwin/release/bundle/macos/*.app release-assets/stage-mac/
+          cp target/aarch64-apple-darwin/release/hap-cli release-assets/stage-mac/hap-cli
+          (cd release-assets/stage-mac && ditto -c -k --sequesterRsrc --keepParent . "../HAPme-${TAG}-macos-arm64-portable.zip")
+          rm -rf release-assets/stage-mac
+          ls -lh release-assets
+
+      - name: Upload macOS ARM64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hapme-macos-arm64
+          path: release-assets/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}"
+          TAG="${TAG:-v0.1.0}"
+          ls -lh all-assets
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" all-assets/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" all-assets/* \
+              --repo "${{ github.repository }}" \
+              --title "HAPme $TAG" \
+              --notes "## HAPme $TAG (Windows x64 & macOS Apple Silicon)
+
+          ### Downloads
+          - **Windows x64**: \`HAPme-${TAG}-windows-x64-setup.exe\` / \`HAPme-${TAG}-windows-x64.msi\` / \`HAPme-${TAG}-windows-x64-portable.zip\`
+          - **macOS Apple Silicon (arm64)**: \`HAPme-${TAG}-macos-arm64.dmg\` / \`HAPme-${TAG}-macos-arm64-portable.zip\`
+
+          ### Highlights
+          - Full GPU Vulkan (Windows + Zero-Copy NVDEC) & Metal (macOS + VideoToolbox) encoding for HAP, HAP Alpha, HAP Q, HAP Q Alpha, HAP Alpha Only, and HAP R (BC7)
+          - Smooth-gradient BC1/YCoCg/BC7 optimization + 10-bit P016 BT.2020 Bayer dithering
+          - TouchDesigner UI dark workstation interface"
+          fi

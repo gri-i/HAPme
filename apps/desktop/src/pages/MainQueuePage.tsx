@@ -1,0 +1,646 @@
+import {
+  Cpu,
+  FilePlus2,
+  FolderPlus,
+  Pause,
+  Play,
+  RotateCcw,
+  Settings,
+  Sliders,
+  Square,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { EditTaskModal } from "../components/EditTaskModal";
+import { PreferencesModal } from "../components/PreferencesModal";
+import {
+  Button,
+  InfoBanner,
+  MenuBar,
+  ProgressStatus,
+  QueueTaskCard,
+} from "../components/ui";
+import { api, isTauriDesktop, listenEvent } from "../lib/ipc";
+import {
+  AppPreferences,
+  CODEC_LABELS,
+  ConditionalRule,
+  formatDurationMs,
+  GpuAdapterInfo,
+  Preset,
+  RenderTask,
+  TaskSettings,
+} from "../types/hapme";
+
+export const MainQueuePage: React.FC = () => {
+  const [tasks, setTasks] = useState<RenderTask[]>([]);
+  const [presets, setPresets] = useState<Preset[]>([]);
+  const [rules, setRules] = useState<ConditionalRule[]>([]);
+  const [preferences, setPreferences] = useState<AppPreferences>({
+    default_preset_opaque: "builtin-hapq-normal",
+    default_preset_alpha: "builtin-hapa-normal",
+    default_seq_fps_num: 30,
+    default_seq_fps_den: 1,
+    vfr_max_fps: 60,
+    compute_backend: "auto_gpu",
+    desktop_notifications: true,
+  });
+  const [gpuAdapters, setGpuAdapters] = useState<GpuAdapterInfo[]>([]);
+  const [activeGpu, setActiveGpu] = useState<GpuAdapterInfo | null>(null);
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [isRunning, setIsRunning] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [banner, setBanner] = useState<{ variant: "info" | "warning" | "error"; text: string } | null>(
+    null
+  );
+
+  // Modals
+  const [editOpen, setEditOpen] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [q, p, r, prefRes] = await Promise.all([
+        api.queueList(),
+        api.presetList(),
+        api.conditionalRulesList(),
+        api.preferencesGet(),
+      ]);
+      setTasks(q);
+      setPresets(p);
+      setRules(r);
+      setPreferences(prefRes.preferences);
+      setGpuAdapters(prefRes.gpu_adapters);
+      setActiveGpu(prefRes.active_gpu);
+      setIsRunning(q.some((t) => t.status === "running"));
+    } catch (err) {
+      setBanner({ variant: "error", text: String(err) });
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshAll();
+  }, [refreshAll]);
+
+  // Subscribe to live Rust GPU progress & status events + native OS drag-and-drop
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const unsubs: (() => void)[] = [];
+
+    listenEvent<{
+      task_id: string;
+      progress_pct: number;
+      step: string;
+      elapsed_ms: number;
+      eta_ms: number | null;
+      process_fps: number;
+    }>("render:progress", (ev) => {
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === ev.task_id
+            ? {
+                ...t,
+                status: "running",
+                progress_pct: ev.progress_pct,
+                current_step: ev.step,
+                elapsed_ms: ev.elapsed_ms,
+                eta_ms: ev.eta_ms,
+                process_fps: ev.process_fps,
+              }
+            : t
+        )
+      );
+    }).then((u) => unsubs.push(u));
+
+    listenEvent<{ task_id: string; status: string }>("render:status", () => {
+      api.queueList().then((q) => {
+        setTasks(q);
+        setIsRunning(q.some((t) => t.status === "running"));
+      });
+    }).then((u) => unsubs.push(u));
+
+    listenEvent<boolean>("queue:idle", () => {
+      setIsRunning(false);
+      setIsPaused(false);
+      api.queueList().then(setTasks);
+    }).then((u) => unsubs.push(u));
+
+    listenEvent<{ paths?: string[] }>("tauri://drag-drop", (payload) => {
+      setDragOver(false);
+      if (payload?.paths && payload.paths.length > 0) {
+        importPaths(payload.paths);
+      }
+    }).then((u) => unsubs.push(u));
+
+    listenEvent("tauri://drag-enter", () => setDragOver(true)).then((u) => unsubs.push(u));
+    listenEvent("tauri://drag-leave", () => setDragOver(false)).then((u) => unsubs.push(u));
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, []);
+
+  const importPaths = async (paths: string[]) => {
+    if (paths.length === 0) return;
+    try {
+      const res = await api.queueImportPaths(paths);
+      if (res.added.length > 0) {
+        const updated = await api.queueList();
+        setTasks(updated);
+        setSelectedIds([res.added[0].id]);
+        setExpandedIds((prev) => ({ ...prev, [res.added[0].id]: true }));
+      }
+      if (res.skipped.length > 0) {
+        setBanner({
+          variant: "warning",
+          text: `Skipped ${res.skipped.length} unsupported item(s): ${res.skipped[0].reason}`,
+        });
+      }
+    } catch (err) {
+      setBanner({ variant: "error", text: `Import failed: ${err}` });
+    }
+  };
+
+  const handlePickFiles = async () => {
+    const paths = await api.queuePickFiles();
+    await importPaths(paths);
+  };
+
+  const handlePickFolder = async () => {
+    const folder = await api.queuePickFolder();
+    if (folder) await importPaths([folder]);
+  };
+
+  const handleStart = async () => {
+    if (!tasks.some((t) => t.status === "queued")) {
+      // Re-queue selected completed/failed tasks if none are queued
+      if (selectedIds.length > 0) {
+        await api.queueResetTasks(selectedIds);
+        setTasks(await api.queueList());
+      } else {
+        setBanner({ variant: "info", text: "No queued tasks to render. Add media or reset a task." });
+        return;
+      }
+    }
+    setBanner(null);
+    setIsRunning(true);
+    setIsPaused(false);
+    await api.queueStart();
+  };
+
+  const handlePause = async () => {
+    const pausedNow = await api.queuePause();
+    setIsPaused(pausedNow);
+  };
+
+  const handleStop = async () => {
+    await api.queueStop();
+    setIsRunning(false);
+    setIsPaused(false);
+  };
+
+  const handleRemoveSelected = async () => {
+    if (selectedIds.length === 0) return;
+    await api.queueRemove(selectedIds);
+    setSelectedIds([]);
+    setTasks(await api.queueList());
+  };
+
+  const handleResetSelected = async () => {
+    if (selectedIds.length === 0) return;
+    await api.queueResetTasks(selectedIds);
+    setTasks(await api.queueList());
+  };
+
+  const handleSelectCard = (id: string, e: React.MouseEvent) => {
+    if (e.ctrlKey || e.metaKey) {
+      setSelectedIds((prev) =>
+        prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      );
+    } else if (e.shiftKey && selectedIds.length > 0) {
+      const last = tasks.findIndex((t) => t.id === selectedIds[selectedIds.length - 1]);
+      const cur = tasks.findIndex((t) => t.id === id);
+      if (last >= 0 && cur >= 0) {
+        const [a, b] = last < cur ? [last, cur] : [cur, last];
+        setSelectedIds(tasks.slice(a, b + 1).map((t) => t.id));
+      }
+    } else {
+      setSelectedIds([id]);
+    }
+  };
+
+  const handlePresetChangeOnCard = async (taskId: string, presetId: string) => {
+    if (!isTauriDesktop()) return;
+    const updated = await api.taskApplyPreset(taskId, presetId);
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+  };
+
+  const handleSaveTaskEdits = async (
+    taskIds: string[],
+    presetId: string | null,
+    settings: TaskSettings,
+    isCustomModified: boolean
+  ) => {
+    const res = await api.taskUpdateBatch(taskIds, presetId, settings, isCustomModified);
+    setTasks((prev) =>
+      prev.map((t) => res.tasks.find((u) => u.id === t.id) ?? t)
+    );
+  };
+
+  const selectedTasks = useMemo(
+    () => tasks.filter((t) => selectedIds.includes(t.id)),
+    [tasks, selectedIds]
+  );
+
+  const presetOptions = useMemo(
+    () => presets.map((p) => ({ value: p.id, label: p.name })),
+    [presets]
+  );
+
+  const mapStatus = (s: RenderTask["status"]): ProgressStatus => {
+    if (s === "running") return "running";
+    if (s === "completed") return "completed";
+    if (s === "failed") return "failed";
+    if (s === "paused") return "paused";
+    return "queued";
+  };
+
+  const primarySel = selectedTasks[0];
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-bg text-text">
+      {/* Top Menu Bar */}
+      <MenuBar
+        items={[
+          { id: "add-files", label: "Add Media", onClick: handlePickFiles },
+          { id: "add-folder", label: "Add Folder", onClick: handlePickFolder },
+          { id: "prefs", label: "Preferences & Rules", onClick: () => setPrefsOpen(true) },
+        ]}
+      />
+
+      {/* Action Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--td-divider)] bg-[var(--td-panel)] px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button variant="secondary" size="md" onClick={handlePickFiles}>
+            <FilePlus2 className="h-3.5 w-3.5" />
+            Add Media
+          </Button>
+          <Button variant="secondary" size="md" onClick={handlePickFolder}>
+            <FolderPlus className="h-3.5 w-3.5" />
+            Add Folder
+          </Button>
+
+          <div className="mx-1 h-5 w-px bg-border" />
+
+          {!isRunning ? (
+            <Button
+              variant="primary"
+              size="md"
+              disabled={tasks.length === 0}
+              onClick={handleStart}
+            >
+              <Play className="h-3.5 w-3.5" />
+              Start Queue
+            </Button>
+          ) : (
+            <>
+              <Button variant="secondary" size="md" onClick={handlePause}>
+                <Pause className="h-3.5 w-3.5" />
+                {isPaused ? "Resume" : "Pause"}
+              </Button>
+              <Button variant="danger" size="md" onClick={handleStop}>
+                <Square className="h-3.5 w-3.5" />
+                Stop
+              </Button>
+            </>
+          )}
+
+          {selectedIds.length > 0 && (
+            <>
+              <div className="mx-1 h-5 w-px bg-border" />
+              <Button variant="secondary" size="md" onClick={handleResetSelected}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                Re-Queue
+              </Button>
+              <Button variant="ghost" size="md" onClick={handleRemoveSelected}>
+                <Trash2 className="h-3.5 w-3.5 text-danger" />
+                Remove
+              </Button>
+            </>
+          )}
+        </div>
+
+        {/* GPU Engine Badge (TouchDesigner FPS/Cook pill style) */}
+        <button
+          type="button"
+          onClick={() => setPrefsOpen(true)}
+          className="inline-flex items-center gap-2 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-field)] px-2.5 py-1 text-2xs font-mono text-[var(--td-active)] hover:border-[var(--td-select)]"
+        >
+          <Cpu className="h-3.5 w-3.5 text-[var(--td-op-chop)]" />
+          <span>
+            {activeGpu
+              ? `${activeGpu.name} (${activeGpu.backend})`
+              : "CPU Fallback (Rayon)"}
+          </span>
+          <Settings className="h-3 w-3 text-[var(--td-label)]" />
+        </button>
+      </div>
+
+      {banner && (
+        <div className="border-b border-[var(--td-divider)] bg-[var(--td-panel)] px-3 py-2">
+          <InfoBanner variant={banner.variant} onDismiss={() => setBanner(null)}>
+            {banner.text}
+          </InfoBanner>
+        </div>
+      )}
+
+      {/* Main Split: Render Queue Network Canvas (left) + TD Parameter Inspector (right) */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[1fr_340px]">
+        {/* Render Queue Pane */}
+        <div className="flex min-h-0 flex-col">
+          {/* TD Pane Header */}
+          <div className="flex h-[24px] shrink-0 items-center justify-between border-b border-[var(--td-divider)] bg-[var(--td-header)] px-2.5 select-none">
+            <div className="flex items-center gap-2 font-mono text-2xs text-[var(--td-label)]">
+              <span className="inline-block h-2 w-2 rounded-[1px] bg-[var(--td-op-top)]" />
+              <span>/hapme/</span>
+              <span className="font-semibold text-[var(--td-text)]">render_queue</span>
+            </div>
+            <span className="font-mono text-2xs tabular-nums text-[var(--td-muted)]">
+              {tasks.length} {tasks.length === 1 ? "node" : "nodes"}
+            </span>
+          </div>
+
+          <main
+            className={[
+              "td-network-bg flex min-h-0 flex-1 flex-col overflow-y-auto p-3 transition-colors",
+              dragOver ? "ring-2 ring-inset ring-[var(--td-select)]" : "",
+            ].join(" ")}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+            }}
+          >
+            {tasks.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center rounded-[3px] border border-dashed border-[var(--td-border)] bg-[#232323]/85 p-10 text-center">
+                <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-[3px] border border-[var(--td-border)] bg-[var(--td-header)] text-[var(--td-select)]">
+                  <Upload className="h-5 w-5" />
+                </div>
+                <h2 className="text-sm font-semibold text-[var(--td-text)]">
+                  Drop videos, folders, or image sequences here
+                </h2>
+                <p className="mt-1 max-w-md text-xs text-[var(--td-label)]">
+                  ProRes 422/4444, H.264/HEVC, AV1, PNG/JPEG/TIFF sequences, or existing HAP .mov
+                  files for lossless Smart Rendering.
+                </p>
+                <div className="mt-4 flex items-center gap-2">
+                  <Button variant="primary" size="md" onClick={handlePickFiles}>
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    Browse Media Files
+                  </Button>
+                  <Button variant="secondary" size="md" onClick={handlePickFolder}>
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    Import Folder
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {tasks.map((task) => (
+                  <QueueTaskCard
+                    key={task.id}
+                    id={task.id}
+                    filename={task.filename}
+                    status={mapStatus(task.status)}
+                    progressPct={task.progress_pct}
+                    videoEnabled={true}
+                    audioEnabled={task.settings.audio.enabled && task.probe.audio_streams.length > 0}
+                    presetValue={task.preset_id ?? "builtin-hapq-normal"}
+                    presetOptions={presetOptions}
+                    onPresetChange={(pid) => handlePresetChangeOnCard(task.id, pid)}
+                    targetFiles={task.resolved_outputs}
+                    stepLabel={task.current_step}
+                    elapsedLabel={formatDurationMs(task.elapsed_ms)}
+                    etaLabel={formatDurationMs(task.eta_ms)}
+                    processFpsLabel={
+                      task.process_fps > 0 ? `${task.process_fps.toFixed(1)} fps` : "—"
+                    }
+                    errorMessage={task.error_message ?? undefined}
+                    expanded={Boolean(expandedIds[task.id])}
+                    selected={selectedIds.includes(task.id)}
+                    onToggleExpand={() =>
+                      setExpandedIds((prev) => ({ ...prev, [task.id]: !prev[task.id] }))
+                    }
+                    onSelect={(e) => handleSelectCard(task.id, e)}
+                    onDoubleClick={() => {
+                      setSelectedIds([task.id]);
+                      setEditOpen(true);
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </main>
+        </div>
+
+        {/* Right Parameter Inspector Sidebar (TouchDesigner Parameter Dialog chrome) */}
+        <aside className="flex min-h-0 flex-col border-l border-[var(--td-divider)] bg-[var(--td-panel)]">
+          <div className="flex items-center justify-between border-b border-[var(--td-divider)] bg-[var(--td-header)] px-3 py-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[var(--td-op-top)]" />
+                <h2 className="text-xs font-semibold text-[var(--td-text)]">Parameter Inspector</h2>
+              </div>
+              <p className="mt-0.5 font-mono text-2xs text-[var(--td-label)]">
+                {selectedTasks.length === 0
+                  ? "No selection"
+                  : `${selectedTasks.length} task${selectedTasks.length > 1 ? "s" : ""} selected`}
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={selectedTasks.length === 0}
+              onClick={() => setEditOpen(true)}
+            >
+              <Sliders className="h-3.5 w-3.5" />
+              Edit Task{selectedTasks.length > 1 ? "s" : ""}
+            </Button>
+          </div>
+
+          <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+            {!primarySel ? (
+              <div className="rounded-[2px] border border-[var(--td-border)] bg-[var(--td-field)] p-4 text-center text-[var(--td-label)]">
+                Select a task in the render queue to inspect source streams and target HAP
+                parameters, or double-click to edit.
+              </div>
+            ) : (
+              <>
+                <section className="space-y-2 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-surface-alt)] p-2.5">
+                  <h3 className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-[var(--td-label)]">
+                    <span className="inline-block h-2 w-2 rounded-[1px] bg-[var(--td-op-sop)]" />
+                    Source Media
+                  </h3>
+                  <div className="truncate rounded-[2px] border border-[var(--td-divider)] bg-[var(--td-field)] px-2 py-1 font-mono text-xs font-medium text-[var(--td-text)]">
+                    {primarySel.filename}
+                  </div>
+                  <dl className="grid grid-cols-2 gap-y-1 text-xs">
+                    <dt className="text-[var(--td-label)]">Resolution</dt>
+                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                      {primarySel.probe.width}×{primarySel.probe.height}
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Codec / Format</dt>
+                    <dd className="font-mono text-[var(--td-text)]">
+                      {primarySel.probe.video_codec} ({primarySel.probe.pix_fmt})
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Frame Rate</dt>
+                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                      {(
+                        primarySel.probe.fps_num / Math.max(1, primarySel.probe.fps_den)
+                      ).toFixed(2)}{" "}
+                      fps
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Frames</dt>
+                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                      {primarySel.probe.frame_count}
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Alpha Channel</dt>
+                    <dd className="font-mono text-[var(--td-text)]">
+                      {primarySel.probe.has_alpha ? "Present" : "None"}
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Audio Streams</dt>
+                    <dd className="font-mono text-[var(--td-op-chop)]">
+                      {primarySel.probe.audio_streams.length > 0
+                        ? `${primarySel.probe.audio_streams[0].channels}ch @ ${
+                            primarySel.probe.audio_streams[0].sample_rate / 1000
+                          }kHz`
+                        : "None"}
+                    </dd>
+                  </dl>
+                </section>
+
+                <section className="space-y-2 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-surface-alt)] p-2.5">
+                  <h3 className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-[var(--td-label)]">
+                    <span className="inline-block h-2 w-2 rounded-[1px] bg-[var(--td-op-top)]" />
+                    Target HAP Output
+                  </h3>
+                  <dl className="grid grid-cols-2 gap-y-1 text-xs">
+                    <dt className="text-[var(--td-label)]">Codec</dt>
+                    <dd className="font-mono font-semibold text-[var(--td-select)]">
+                      {CODEC_LABELS[primarySel.settings.codec]}
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Quality</dt>
+                    <dd className="font-mono capitalize text-[var(--td-text)]">
+                      {primarySel.settings.quality}
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Snappy / Chunks</dt>
+                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                      {primarySel.settings.snappy
+                        ? `On (${primarySel.settings.chunks} chunks)`
+                        : "Uncompressed"}
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Smart Render</dt>
+                    <dd className="font-mono text-[var(--td-mode-expr)]">
+                      {primarySel.settings.smart_render ? "Enabled" : "Off"}
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Crops</dt>
+                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                      {primarySel.settings.crops.length > 0
+                        ? `${primarySel.settings.crops.length} region(s)`
+                        : "Full frame"}
+                    </dd>
+                    <dt className="text-[var(--td-label)]">Audio Export</dt>
+                    <dd className="font-mono text-[var(--td-text)]">
+                      {primarySel.settings.audio.enabled
+                        ? `${primarySel.settings.audio.sample_rate / 1000}kHz ${
+                            primarySel.settings.audio.bit_depth.toUpperCase()
+                          }`
+                        : "Disabled"}
+                    </dd>
+                  </dl>
+                </section>
+
+                <section className="space-y-1.5 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-surface-alt)] p-2.5">
+                  <h3 className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-[var(--td-label)]">
+                    <span className="inline-block h-2 w-2 rounded-[1px] bg-[var(--td-op-dat)]" />
+                    Output Files ({primarySel.resolved_outputs.length})
+                  </h3>
+                  <ul className="space-y-1">
+                    {primarySel.resolved_outputs.map((p, i) => (
+                      <li
+                        key={i}
+                        className="truncate rounded-[2px] border border-[var(--td-divider)] bg-[var(--td-field)] px-2 py-0.5 font-mono text-2xs text-[var(--td-mode-expr)]"
+                        title={p}
+                      >
+                        {p}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              </>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {/* Bottom TouchDesigner Timeline / Status Bar */}
+      <footer className="flex h-[28px] shrink-0 items-center justify-between border-t border-[var(--td-divider)] bg-[var(--td-header)] px-3 font-mono text-2xs text-[var(--td-label)] select-none">
+        <div className="flex items-center gap-2">
+          <span className="rounded-[2px] border border-[var(--td-border)] bg-[var(--td-field)] px-2 py-0.5 tabular-nums text-[var(--td-active)]">
+            {isRunning ? (isPaused ? "PAUSED" : "COOKING") : "READY"}
+          </span>
+          <span className="tabular-nums">
+            Queue: {tasks.filter((t) => t.status === "completed").length}/{tasks.length} done
+          </span>
+        </div>
+        <div className="flex items-center gap-2 text-[var(--td-muted)]">
+          <span>HAP · HAP Q · HAP R (BC7)</span>
+          <span className="text-[var(--td-border)]">|</span>
+          <span className="text-[var(--td-label)]">
+            {activeGpu ? `${activeGpu.backend} GPU` : "CPU"}
+          </span>
+        </div>
+      </footer>
+
+      {/* Edit Task(s) Modal (S02-S05) */}
+      <EditTaskModal
+        open={editOpen}
+        tasks={selectedTasks}
+        presets={presets}
+        onClose={() => setEditOpen(false)}
+        onSave={handleSaveTaskEdits}
+        onSavePreset={async (preset) => {
+          await api.presetSave(preset);
+          setPresets(await api.presetList());
+        }}
+      />
+
+      {/* Preferences & Conditional Presets Modal (S06-S07) */}
+      <PreferencesModal
+        open={prefsOpen}
+        preferences={preferences}
+        gpuAdapters={gpuAdapters}
+        activeGpu={activeGpu}
+        presets={presets}
+        rules={rules}
+        onClose={() => setPrefsOpen(false)}
+        onSavePreferences={async (p) => {
+          const saved = await api.preferencesSet(p);
+          setPreferences(saved);
+        }}
+        onSaveRules={async (r) => {
+          const saved = await api.conditionalRulesSave(r);
+          setRules(saved);
+        }}
+      />
+    </div>
+  );
+};
