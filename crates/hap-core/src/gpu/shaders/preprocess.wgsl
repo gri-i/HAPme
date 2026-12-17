@@ -7,7 +7,9 @@
 struct PreprocessParams {
     src_w: u32,
     src_h: u32,
-    // Input pixel format: 0 = RGBA8, 1 = NV12, 2 = YUV420P, 3 = YUV422P, 4 = P016 (10/16-bit NV12 from NVDEC)
+    // Input pixel format:
+    // 0 = RGBA8, 1 = NV12, 2 = YUV420P, 3 = YUV422P, 4 = P016,
+    // 5 = BC1 (Hap1), 6 = BC3 (Hap5), 7 = YCoCg-DXT5 (HapY)
     src_format: u32,
     // Color matrix: 0 = BT.709, 1 = BT.601, 2 = BT.2020 NCL
     color_matrix: u32,
@@ -39,6 +41,60 @@ struct PreprocessParams {
 @group(0) @binding(0) var<uniform> params: PreprocessParams;
 @group(0) @binding(1) var<storage, read> src_bytes: array<u32>;
 @group(0) @binding(2) var<storage, read_write> dst_rgba: array<u32>;
+
+fn unpack_rgb565_unorm(c: u32) -> vec3<f32> {
+    let r5 = f32((c >> 11u) & 31u);
+    let g6 = f32((c >> 5u) & 63u);
+    let b5 = f32(c & 31u);
+    return vec3<f32>(r5 * (255.0 / 31.0), g6 * (255.0 / 63.0), b5 * (255.0 / 31.0));
+}
+
+fn decode_bc1_rgb(w0: u32, w1: u32, px_idx: u32, force_4color: bool) -> vec3<f32> {
+    let c0 = w0 & 0xFFFFu;
+    let c1 = (w0 >> 16u) & 0xFFFFu;
+    let p0 = unpack_rgb565_unorm(c0);
+    let p1 = unpack_rgb565_unorm(c1);
+    let code = (w1 >> (px_idx * 2u)) & 3u;
+    if (force_4color || c0 > c1) {
+        if (code == 0u) { return p0; }
+        if (code == 1u) { return p1; }
+        if (code == 2u) { return (2.0 * p0 + p1) * (1.0 / 3.0); }
+        return (p0 + 2.0 * p1) * (1.0 / 3.0);
+    } else {
+        if (code == 0u) { return p0; }
+        if (code == 1u) { return p1; }
+        if (code == 2u) { return (p0 + p1) * 0.5; }
+        return vec3<f32>(0.0);
+    }
+}
+
+fn decode_bc4_sample(w0: u32, w1: u32, px_idx: u32) -> f32 {
+    let a0 = f32(w0 & 0xFFu);
+    let a1 = f32((w0 >> 8u) & 0xFFu);
+    let bit_pos = px_idx * 3u;
+    var code: u32;
+    if (bit_pos < 16u) {
+        let lo = (w0 >> (bit_pos + 16u)) & 7u;
+        if (bit_pos + 3u > 16u) {
+            code = lo | ((w1 & 1u) << 2u);
+        } else {
+            code = lo;
+        }
+    } else {
+        code = (w1 >> (bit_pos - 16u)) & 7u;
+    }
+    if (code == 0u) { return a0; }
+    if (code == 1u) { return a1; }
+    if (a0 > a1) {
+        let s = f32(code - 1u);
+        return ((7.0 - s) * a0 + s * a1) * (1.0 / 7.0);
+    } else {
+        if (code == 6u) { return 0.0; }
+        if (code == 7u) { return 255.0; }
+        let s = f32(code - 1u);
+        return ((5.0 - s) * a0 + s * a1) * (1.0 / 5.0);
+    }
+}
 
 fn read_u8(byte_idx: u32) -> u32 {
     let word = src_bytes[byte_idx >> 2u];
@@ -124,7 +180,7 @@ fn fetch_raw_pixel(sx_in: i32, sy_in: i32) -> vec4<f32> {
         let u = f32(read_u8(u_offset + sy * cw + cx));
         let v = f32(read_u8(v_offset + sy * cw + cx));
         return vec4<f32>(yuv_to_rgb(y, u, v), 255.0);
-    } else {
+    } else if (params.src_format == 4u) {
         // P016 (10-bit/16-bit MSB-aligned semi-planar YUV420 directly from NVDEC VRAM):
         // Exact 10-bit -> 8-bit float scaling is `/ 256.0` (so 64<<6=4096 -> 16.0, 512<<6=32768 -> 128.0, 940<<6=60160 -> 235.0!)
         let y_byte = (sy * w + sx) * 2u;
@@ -133,6 +189,37 @@ fn fetch_raw_pixel(sx_in: i32, sy_in: i32) -> vec4<f32> {
         let u16 = f32(read_u8(uv_base) | (read_u8(uv_base + 1u) << 8u)) * (1.0 / 256.0);
         let v16 = f32(read_u8(uv_base + 2u) | (read_u8(uv_base + 3u) << 8u)) * (1.0 / 256.0);
         return vec4<f32>(yuv_to_rgb(y16, u16, v16), 255.0);
+    } else if (params.src_format == 5u) {
+        // Direct GPU BC1 (Hap1) decode — 8x smaller than RGBA8 upload, zero FFmpeg pipe!
+        let blocks_x = (w + 3u) >> 2u;
+        let blk = ((sy >> 2u) * blocks_x + (sx >> 2u)) * 2u;
+        let px_idx = ((sy & 3u) << 2u) | (sx & 3u);
+        let rgb = decode_bc1_rgb(src_bytes[blk], src_bytes[blk + 1u], px_idx, false);
+        return vec4<f32>(rgb, 255.0);
+    } else if (params.src_format == 6u) {
+        // Direct GPU BC3 (Hap5 / HAP Alpha) decode
+        let blocks_x = (w + 3u) >> 2u;
+        let blk = ((sy >> 2u) * blocks_x + (sx >> 2u)) * 4u;
+        let px_idx = ((sy & 3u) << 2u) | (sx & 3u);
+        let alpha = decode_bc4_sample(src_bytes[blk], src_bytes[blk + 1u], px_idx);
+        let rgb = decode_bc1_rgb(src_bytes[blk + 2u], src_bytes[blk + 3u], px_idx, true);
+        return vec4<f32>(rgb, alpha);
+    } else {
+        // Direct GPU Scaled YCoCg-DXT5 (HapY / HAP Q) decode
+        let blocks_x = (w + 3u) >> 2u;
+        let blk = ((sy >> 2u) * blocks_x + (sx >> 2u)) * 4u;
+        let px_idx = ((sy & 3u) << 2u) | (sx & 3u);
+        let y = decode_bc4_sample(src_bytes[blk], src_bytes[blk + 1u], px_idx);
+        let cw0 = src_bytes[blk + 2u];
+        let cw1 = src_bytes[blk + 3u];
+        let cocg = decode_bc1_rgb(cw0, cw1, px_idx, true);
+        let scale = f32((cw0 & 31u) + 1u);
+        let co = (cocg.x - 128.0) / scale;
+        let cg = (cocg.y - 128.0) / scale;
+        let r = clamp(y + co - cg, 0.0, 255.0);
+        let g = clamp(y + cg, 0.0, 255.0);
+        let b = clamp(y - co - cg, 0.0, 255.0);
+        return vec4<f32>(r, g, b, 255.0);
     }
 }
 

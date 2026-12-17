@@ -1,22 +1,22 @@
 use crate::cpu_fallback::encode_frame_cpu;
 use crate::gpu::{FrameTransformSpec, GpuHapEngine, InputPixelFormat, IN_FLIGHT_SLOTS};
-use crate::hap_format::{crop_blocks_4px, pack_hap_frame, unpack_hap_frame};
+use crate::hap_format::{crop_blocks_4px, pack_hap_frame, unpack_hap_frame, unpack_texture_section};
 use crate::media_io::{
     detect_image_sequence, extract_processed_audio_pcm, pick_optimal_decode_format, probe_media,
     FfmpegFrameReader,
 };
-use crate::mov_demuxer::{check_smart_render, parse_hap_mov, read_hap_sample};
+use crate::mov_demuxer::{check_smart_render, parse_hap_mov, read_hap_sample, HapMovTrack};
 use crate::mov_muxer::{write_multi_mono_wav_files, write_wav_file, QuickTimeMovWriter};
 #[cfg(windows)]
 use crate::nvdec::{match_nvdec_stream, NvdecCodecSpec};
 use crate::types::{
-    align_to_4, ComputeBackend, CropRegion, EncodeConfig, EncodeStats, MediaProbe, ProgressUpdate,
-    Rotation, ScaleFilter,
+    align_to_4, ComputeBackend, CropRegion, EncodeConfig, EncodeStats, HapCodec, MediaProbe,
+    ProgressUpdate, Rotation, ScaleFilter,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use crossbeam_channel::bounded;
 use rayon::prelude::*;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -173,6 +173,32 @@ where
     #[cfg(not(windows))]
     let nvdec_spec: Option<()> = None;
 
+    // Direct In-Process GPU HAP Decode: when source is already a HAP .mov (Hap1/Hap5/HapY)
+    // and we're re-encoding on GPU (codec conversion, scale, crop, or Smart Render off),
+    // skip FFmpeg & raw RGBA pipes completely! Decompress Snappy in parallel across all CPU cores
+    // and upload compact BC1/BC3/YCoCg blocks directly to GPU VRAM (4x-8x less PCIe traffic!).
+    let direct_hap_track: Option<(HapMovTrack, InputPixelFormat)> =
+        if use_gpu && nvdec_spec.is_none() && probe.video_codec == "hap" {
+            parse_hap_mov(&config.input_path)
+                .ok()
+                .flatten()
+                .and_then(|tr| {
+                    let fmt = match tr.codec {
+                        HapCodec::Hap => Some(InputPixelFormat::Bc1),
+                        HapCodec::HapAlpha => Some(InputPixelFormat::Bc3),
+                        HapCodec::HapQ => Some(InputPixelFormat::YcocgDxt5),
+                        _ => None,
+                    }?;
+                    if tr.width == probe.width && tr.height == probe.height {
+                        Some((tr, fmt))
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
+
     let (decode_fmt, ffmpeg_pix_fmt) = if let Some(nv) = nvdec_spec {
         #[cfg(windows)]
         {
@@ -183,6 +209,8 @@ where
             let _ = nv;
             (InputPixelFormat::Nv12, "nv12")
         }
+    } else if let Some((_, hap_fmt)) = &direct_hap_track {
+        (*hap_fmt, "rgba")
     } else if probe.is_image_sequence {
         (InputPixelFormat::Rgba8, "rgba")
     } else if use_gpu {
@@ -270,6 +298,11 @@ where
                 "{} ({} + NVDEC Zero-Copy)",
                 eng.adapter_info.name, eng.adapter_info.backend
             )
+        } else if direct_hap_track.is_some() {
+            format!(
+                "{} ({} + Direct GPU HAP Decode)",
+                eng.adapter_info.name, eng.adapter_info.backend
+            )
         } else {
             format!("{} ({})", eng.adapter_info.name, eng.adapter_info.backend)
         }
@@ -277,16 +310,19 @@ where
         "CPU Fallback (Rayon)".into()
     };
 
-    // Bounded channels for the 4-stage pipeline + zero-alloc buffer recycle pool
+    // Bounded channels for the decoupled multi-stage pipeline + zero-alloc buffer recycle pools
     let frame_bytes = decode_fmt.frame_bytes(probe.width, probe.height);
-    let pool_size = 6usize;
+    let pool_size = if direct_hap_track.is_some() { 10usize } else { 6usize };
     let (recycle_tx, recycle_rx) = bounded::<Vec<u8>>(pool_size);
     for _ in 0..pool_size {
         let _ = recycle_tx.send(vec![0u8; frame_bytes]);
     }
-    // Zero-copy GPU readback -> Rayon Snappy -> 8 MB Buffered MOV Writer!
-    let (decoded_tx, decoded_rx) = bounded::<(u64, Vec<u8>)>(4);
-    let (packed_tx, packed_rx) = bounded::<(u64, Vec<Vec<u8>>)>(6);
+    let (decoded_tx, decoded_rx) = bounded::<(u64, Vec<u8>)>(pool_size.saturating_sub(2).max(4));
+
+    let snappy_workers = std::thread::available_parallelism()
+        .map(|n| (n.get() / 4).clamp(2, 6))
+        .unwrap_or(4);
+    let raw_pool_depth = snappy_workers + 4;
 
     let codec = config.codec;
     let quality = config.quality;
@@ -297,27 +333,77 @@ where
     let mut pipeline_err: Option<anyhow::Error> = None;
 
     // =========================================================================
-    // FAST PATH: DIRECT ZERO-COPY NVDEC -> CUDA -> VULKAN VRAM -> GPU HAP!
-    // Zero raw pixel pipe, zero GPU->CPU download, zero CPU->GPU PCIe upload!
+    // FAST PATH: DIRECT ZERO-COPY NVDEC -> CUDA -> VULKAN VRAM -> GPU HAP
+    //            -> MULTI-FRAME PARALLEL CPU SNAPPY POOL -> 8 MB MOV WRITER!
     // =========================================================================
     #[cfg(windows)]
     if let (Some(nv_spec), Some(eng)) = (nvdec_spec, gpu_engine) {
         if let Some(nvdec_rt) = eng.nvdec_runtime() {
-            let (packed_tx, packed_rx) = bounded::<(u64, Vec<Vec<u8>>)>(6);
+            type RawTargets = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+            let (raw_tx, raw_rx) = bounded::<(u64, RawTargets)>(raw_pool_depth);
+            let (raw_recycle_tx, raw_recycle_rx) = bounded::<RawTargets>(raw_pool_depth);
+            let (packed_tx, packed_rx) = bounded::<(u64, Vec<Vec<u8>>)>(raw_pool_depth * 2);
+
             let specs_ref = &specs;
             let ctrl_nv = Arc::clone(&control);
             let input_path = config.input_path.clone();
 
             thread::scope(|s| {
+                // Spawn multi-frame parallel CPU Snappy worker pool (saturates all CPU cores
+                // without ever stalling the NVDEC / GPU submission loop!)
+                for _ in 0..snappy_workers {
+                    let rx = raw_rx.clone();
+                    let rec_tx = raw_recycle_tx.clone();
+                    let tx = packed_tx.clone();
+                    let ctrl_w = Arc::clone(&control);
+                    s.spawn(move || {
+                        while let Ok((seq_idx, raw_list)) = rx.recv() {
+                            if ctrl_w.is_cancelled() {
+                                break;
+                            }
+                            let mut packed_list = Vec::with_capacity(raw_list.len());
+                            for (p, sec) in &raw_list {
+                                packed_list.push(pack_hap_frame(
+                                    codec,
+                                    p,
+                                    sec.as_deref(),
+                                    snappy,
+                                    chunks,
+                                ));
+                            }
+                            let _ = rec_tx.send(raw_list);
+                            if tx.send((seq_idx, packed_list)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                drop(raw_rx);
+                drop(packed_tx);
+
                 let nv_handle = s.spawn(move || -> Result<()> {
                     let mut sessions = Vec::with_capacity(specs_ref.len());
                     for sp in specs_ref {
                         sessions.push(eng.create_nvdec_session(sp.clone(), codec, quality)?);
                     }
+                    // Pre-allocate reusable raw BCn readback buffers
+                    for _ in 0..raw_pool_depth {
+                        let mut item = Vec::with_capacity(sessions.len());
+                        for sess in &sessions {
+                            let sec = if sess.secondary_bytes() > 0 {
+                                Some(vec![0u8; sess.secondary_bytes()])
+                            } else {
+                                None
+                            };
+                            item.push((vec![0u8; sess.primary_bytes()], sec));
+                        }
+                        let _ = raw_recycle_tx.send(item);
+                    }
 
                     let mut in_flight: VecDeque<(u64, usize)> =
                         VecDeque::with_capacity(IN_FLIGHT_SLOTS);
                     let mut next_slot = 0usize;
+                    let mut seq_counter = 0u64;
 
                     nvdec_rt.decode_stream_vram(
                         &input_path,
@@ -326,12 +412,14 @@ where
                         probe.height,
                         in_frame,
                         target_frames,
-                        |f_idx, copy_to_cuda_ptr| {
+                        |_f_idx, copy_to_cuda_ptr| {
                             if ctrl_nv.wait_if_paused() {
                                 return Ok(false);
                             }
                             let slot = next_slot % IN_FLIGHT_SLOTS;
                             next_slot += 1;
+                            let seq_idx = seq_counter;
+                            seq_counter += 1;
 
                             // VRAM -> VRAM copy into each session's shared Vulkan VkBuffer (~0.04 ms @ 500 GB/s!)
                             for sess in &mut sessions {
@@ -341,18 +429,20 @@ where
                                 copy_to_cuda_ptr(dst_ptr)?;
                                 sess.submit_slot_vram_ready(slot)?;
                             }
-                            in_flight.push_back((f_idx, slot));
+                            in_flight.push_back((seq_idx, slot));
 
                             if in_flight.len() >= IN_FLIGHT_SLOTS {
-                                let (done_idx, done_slot) = in_flight.pop_front().unwrap();
-                                let mut packed_list = Vec::with_capacity(sessions.len());
-                                for sess in &mut sessions {
-                                    let pkt = sess.collect_slot_with(done_slot, |p, s| {
-                                        pack_hap_frame(codec, p, s, snappy, chunks)
-                                    })?;
-                                    packed_list.push(pkt);
+                                let (done_seq, done_slot) = in_flight.pop_front().unwrap();
+                                let mut raw_list = match raw_recycle_rx.recv() {
+                                    Ok(b) => b,
+                                    Err(_) => return Ok(false),
+                                };
+                                for (sess, (p_buf, s_buf)) in
+                                    sessions.iter_mut().zip(raw_list.iter_mut())
+                                {
+                                    sess.collect_slot_into(done_slot, p_buf, s_buf.as_mut())?;
                                 }
-                                if packed_tx.send((done_idx, packed_list)).is_err() {
+                                if raw_tx.send((done_seq, raw_list)).is_err() {
                                     return Ok(false);
                                 }
                             }
@@ -361,62 +451,76 @@ where
                     )?;
 
                     // Drain remaining in-flight GPU slots in order
-                    while let Some((done_idx, done_slot)) = in_flight.pop_front() {
-                        let mut packed_list = Vec::with_capacity(sessions.len());
-                        for sess in &mut sessions {
-                            let pkt = sess.collect_slot_with(done_slot, |p, s| {
-                                pack_hap_frame(codec, p, s, snappy, chunks)
-                            })?;
-                            packed_list.push(pkt);
+                    while let Some((done_seq, done_slot)) = in_flight.pop_front() {
+                        let mut raw_list = match raw_recycle_rx.recv() {
+                            Ok(b) => b,
+                            Err(_) => break,
+                        };
+                        for (sess, (p_buf, s_buf)) in
+                            sessions.iter_mut().zip(raw_list.iter_mut())
+                        {
+                            sess.collect_slot_into(done_slot, p_buf, s_buf.as_mut())?;
                         }
-                        if packed_tx.send((done_idx, packed_list)).is_err() {
+                        if raw_tx.send((done_seq, raw_list)).is_err() {
                             break;
                         }
                     }
+                    drop(raw_tx);
                     Ok(())
                 });
 
-                // Sequential 8 MB Buffered MOV Writer + 10Hz Telemetry
+                // Ordered 8 MB Buffered MOV Writer + 10Hz Telemetry
                 let mut last_progress = Instant::now();
-                while let Ok((_f_idx, packed_list)) = packed_rx.recv() {
+                let mut pending: BTreeMap<u64, Vec<Vec<u8>>> = BTreeMap::new();
+                let mut next_write_seq = 0u64;
+
+                while let Ok((seq_idx, packed_list)) = packed_rx.recv() {
                     if control.is_cancelled() {
                         break;
                     }
-                    for (writer, frame_bytes) in writers.iter_mut().zip(packed_list.iter()) {
-                        if let Err(e) = writer.write_video_frame(frame_bytes) {
-                            pipeline_err = Some(e);
+                    pending.insert(seq_idx, packed_list);
+                    while let Some(ordered_list) = pending.remove(&next_write_seq) {
+                        next_write_seq += 1;
+                        for (writer, frame_bytes) in writers.iter_mut().zip(ordered_list.iter()) {
+                            if let Err(e) = writer.write_video_frame(frame_bytes) {
+                                pipeline_err = Some(e);
+                                break;
+                            }
+                        }
+                        if pipeline_err.is_some() {
                             break;
+                        }
+                        frames_encoded += 1;
+
+                        if last_progress.elapsed() >= Duration::from_millis(100)
+                            || frames_encoded == target_frames
+                        {
+                            let elapsed_ms = start_time.elapsed().as_millis() as u64;
+                            let elapsed_s = start_time.elapsed().as_secs_f64().max(0.001);
+                            let fps = frames_encoded as f64 / elapsed_s;
+                            let pct = ((frames_encoded as f64 / target_frames.max(1) as f64)
+                                * 100.0)
+                                .min(100.0) as f32;
+                            let rem = target_frames.saturating_sub(frames_encoded);
+                            let eta_ms = if fps > 0.01 {
+                                Some(((rem as f64 / fps) * 1000.0) as u64)
+                            } else {
+                                None
+                            };
+                            on_progress(ProgressUpdate {
+                                frame: frames_encoded,
+                                total_frames: target_frames,
+                                progress_pct: pct,
+                                step: format!("NVDEC Zero-Copy → {}", codec.display_name()),
+                                elapsed_ms,
+                                eta_ms,
+                                process_fps: fps,
+                            });
+                            last_progress = Instant::now();
                         }
                     }
                     if pipeline_err.is_some() {
                         break;
-                    }
-                    frames_encoded += 1;
-
-                    if last_progress.elapsed() >= Duration::from_millis(100)
-                        || frames_encoded == target_frames
-                    {
-                        let elapsed_ms = start_time.elapsed().as_millis() as u64;
-                        let elapsed_s = start_time.elapsed().as_secs_f64().max(0.001);
-                        let fps = frames_encoded as f64 / elapsed_s;
-                        let pct = ((frames_encoded as f64 / target_frames.max(1) as f64) * 100.0)
-                            .min(100.0) as f32;
-                        let rem = target_frames.saturating_sub(frames_encoded);
-                        let eta_ms = if fps > 0.01 {
-                            Some(((rem as f64 / fps) * 1000.0) as u64)
-                        } else {
-                            None
-                        };
-                        on_progress(ProgressUpdate {
-                            frame: frames_encoded,
-                            total_frames: target_frames,
-                            progress_pct: pct,
-                            step: format!("NVDEC Zero-Copy → {}", codec.display_name()),
-                            elapsed_ms,
-                            eta_ms,
-                            process_fps: fps,
-                        });
-                        last_progress = Instant::now();
                     }
                 }
 
@@ -482,12 +586,56 @@ where
         }
     }
 
+    type RawTargets = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+    let (raw_tx, raw_rx) = bounded::<(u64, RawTargets)>(raw_pool_depth);
+    let (raw_recycle_tx, raw_recycle_rx) = bounded::<RawTargets>(raw_pool_depth);
+    let (packed_tx, packed_rx) = bounded::<(u64, Vec<Vec<u8>>)>(raw_pool_depth * 2);
+
     thread::scope(|s| {
-        // STAGE 1: Decode Thread (FFmpeg NVDEC/multithreaded pipe OR Rayon Image Sequence batch)
+        // STAGE 1: Decode Thread (Direct In-Process Rayon HAP Demux/Snappy OR 16MB Named Pipe FFmpeg OR Image Sequence)
         let ctrl_dec = Arc::clone(&control);
         let input_path = config.input_path.clone();
         let probe_ref = &probe;
+        let hap_track_ref = direct_hap_track.as_ref();
         let dec_handle = s.spawn(move || -> Result<()> {
+            if let Some((track, _)) = hap_track_ref {
+                // Direct in-process HAP .mov reader + 8-frame parallel Rayon Snappy decompression!
+                // Zero FFmpeg, zero pipe, 4x-8x smaller GPU upload (BC1/BC3/YCoCg directly to VRAM)!
+                let mut src_file = File::open(&input_path)?;
+                let start = in_frame as usize;
+                let end = (start + target_frames as usize).min(track.frame_count());
+                let mut f_idx = 0u64;
+                let mut pos = start;
+                while pos < end {
+                    if ctrl_dec.wait_if_paused() {
+                        break;
+                    }
+                    let batch_end = (pos + 8).min(end);
+                    let mut compressed_batch = Vec::with_capacity(batch_end - pos);
+                    for i in pos..batch_end {
+                        compressed_batch.push(read_hap_sample(&mut src_file, track, i)?);
+                    }
+                    let decoded_batch: Result<Vec<Vec<u8>>> = compressed_batch
+                        .par_iter()
+                        .map(|pkt| {
+                            let (_fmt, blocks) = unpack_texture_section(pkt)?;
+                            Ok(blocks)
+                        })
+                        .collect();
+                    for raw in decoded_batch? {
+                        if ctrl_dec.is_cancelled() {
+                            return Ok(());
+                        }
+                        if decoded_tx.send((f_idx, raw)).is_err() {
+                            return Ok(());
+                        }
+                        f_idx += 1;
+                    }
+                    pos = batch_end;
+                }
+                return Ok(());
+            }
+
             if probe_ref.is_image_sequence {
                 let seq_files = detect_image_sequence(&input_path)
                     .ok_or_else(|| anyhow!("Image sequence not found"))?;
@@ -557,15 +705,54 @@ where
             Ok(())
         });
 
-        // STAGE 2+3: Triple-Buffered Async GPU Encode + Zero-Copy Mapped Readback -> Rayon Snappy!
-        // Compressing directly from the mapped GPU staging slice eliminates 16.6 MB/frame CPU memcpy!
+        // STAGE 3: Multi-Frame Parallel CPU Snappy Worker Pool (saturates all CPU cores!)
+        for _ in 0..snappy_workers {
+            let rx = raw_rx.clone();
+            let rec_tx = raw_recycle_tx.clone();
+            let tx = packed_tx.clone();
+            let ctrl_w = Arc::clone(&control);
+            s.spawn(move || {
+                while let Ok((seq_idx, raw_list)) = rx.recv() {
+                    if ctrl_w.is_cancelled() {
+                        break;
+                    }
+                    let mut packed_list = Vec::with_capacity(raw_list.len());
+                    for (p, sec) in &raw_list {
+                        packed_list.push(pack_hap_frame(codec, p, sec.as_deref(), snappy, chunks));
+                    }
+                    let _ = rec_tx.send(raw_list);
+                    if tx.send((seq_idx, packed_list)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(raw_rx);
+
+        // STAGE 2: Triple-Buffered Async GPU Encode (never blocks on Snappy!) OR CPU Fallback
         let ctrl_enc = Arc::clone(&control);
         let specs_ref = &specs;
+        let is_direct_hap = direct_hap_track.is_some();
+        let packed_tx_cpu = packed_tx.clone();
+        drop(packed_tx);
         let enc_handle = s.spawn(move || -> Result<()> {
             if let (true, Some(eng)) = (use_gpu, gpu_engine) {
+                drop(packed_tx_cpu);
                 let mut sessions = Vec::with_capacity(specs_ref.len());
                 for sp in specs_ref {
                     sessions.push(eng.create_session(sp.clone(), codec, quality)?);
+                }
+                for _ in 0..raw_pool_depth {
+                    let mut item = Vec::with_capacity(sessions.len());
+                    for sess in &sessions {
+                        let sec = if sess.secondary_bytes() > 0 {
+                            Some(vec![0u8; sess.secondary_bytes()])
+                        } else {
+                            None
+                        };
+                        item.push((vec![0u8; sess.primary_bytes()], sec));
+                    }
+                    let _ = raw_recycle_tx.send(item);
                 }
 
                 let mut in_flight: VecDeque<(u64, usize)> = VecDeque::with_capacity(IN_FLIGHT_SLOTS);
@@ -581,37 +768,42 @@ where
                     for sess in &mut sessions {
                         sess.submit_slot(slot, &buf)?;
                     }
-                    let _ = recycle_tx.send(buf);
+                    if !is_direct_hap {
+                        let _ = recycle_tx.send(buf);
+                    }
                     in_flight.push_back((f_idx, slot));
 
                     if in_flight.len() >= IN_FLIGHT_SLOTS {
                         let (done_idx, done_slot) = in_flight.pop_front().unwrap();
-                        let mut packed_list = Vec::with_capacity(sessions.len());
-                        for sess in &mut sessions {
-                            let pkt = sess.collect_slot_with(done_slot, |p, s| {
-                                pack_hap_frame(codec, p, s, snappy, chunks)
-                            })?;
-                            packed_list.push(pkt);
+                        let mut raw_list = match raw_recycle_rx.recv() {
+                            Ok(b) => b,
+                            Err(_) => break,
+                        };
+                        for (sess, (p_buf, s_buf)) in sessions.iter_mut().zip(raw_list.iter_mut()) {
+                            sess.collect_slot_into(done_slot, p_buf, s_buf.as_mut())?;
                         }
-                        if packed_tx.send((done_idx, packed_list)).is_err() {
+                        if raw_tx.send((done_idx, raw_list)).is_err() {
                             break;
                         }
                     }
                 }
 
                 while let Some((done_idx, done_slot)) = in_flight.pop_front() {
-                    let mut packed_list = Vec::with_capacity(sessions.len());
-                    for sess in &mut sessions {
-                        let pkt = sess.collect_slot_with(done_slot, |p, s| {
-                            pack_hap_frame(codec, p, s, snappy, chunks)
-                        })?;
-                        packed_list.push(pkt);
+                    let mut raw_list = match raw_recycle_rx.recv() {
+                        Ok(b) => b,
+                        Err(_) => break,
+                    };
+                    for (sess, (p_buf, s_buf)) in sessions.iter_mut().zip(raw_list.iter_mut()) {
+                        sess.collect_slot_into(done_slot, p_buf, s_buf.as_mut())?;
                     }
-                    if packed_tx.send((done_idx, packed_list)).is_err() {
+                    if raw_tx.send((done_idx, raw_list)).is_err() {
                         break;
                     }
                 }
+                drop(raw_tx);
             } else {
+                drop(raw_tx);
+                drop(raw_recycle_tx);
                 while let Ok((f_idx, buf)) = decoded_rx.recv() {
                     if ctrl_enc.is_cancelled() {
                         break;
@@ -622,7 +814,7 @@ where
                         packed_list.push(pack_hap_frame(codec, &p, s.as_deref(), snappy, chunks));
                     }
                     let _ = recycle_tx.send(buf);
-                    if packed_tx.send((f_idx, packed_list)).is_err() {
+                    if packed_tx_cpu.send((f_idx, packed_list)).is_err() {
                         break;
                     }
                 }
@@ -630,45 +822,62 @@ where
             Ok(())
         });
 
-        // STAGE 4 (current thread): Sequential 8 MB Buffered MOV Writer + 10Hz Telemetry
+        // STAGE 4 (current thread): Ordered 8 MB Buffered MOV Writer + 10Hz Telemetry
         let mut last_progress = Instant::now();
-        while let Ok((_f_idx, packed_list)) = packed_rx.recv() {
+        let mut pending: BTreeMap<u64, Vec<Vec<u8>>> = BTreeMap::new();
+        let mut next_write_seq = 0u64;
+        let step_label = if is_direct_hap {
+            format!("Direct GPU HAP → {}", codec.display_name())
+        } else {
+            format!("Encoding {}", codec.display_name())
+        };
+
+        while let Ok((seq_idx, packed_list)) = packed_rx.recv() {
             if control.is_cancelled() {
                 break;
             }
-            for (writer, frame_bytes) in writers.iter_mut().zip(packed_list.iter()) {
-                if let Err(e) = writer.write_video_frame(frame_bytes) {
-                    pipeline_err = Some(e);
+            pending.insert(seq_idx, packed_list);
+            while let Some(ordered_list) = pending.remove(&next_write_seq) {
+                next_write_seq += 1;
+                for (writer, frame_bytes) in writers.iter_mut().zip(ordered_list.iter()) {
+                    if let Err(e) = writer.write_video_frame(frame_bytes) {
+                        pipeline_err = Some(e);
+                        break;
+                    }
+                }
+                if pipeline_err.is_some() {
                     break;
+                }
+                frames_encoded += 1;
+
+                if last_progress.elapsed() >= Duration::from_millis(100)
+                    || frames_encoded == target_frames
+                {
+                    let elapsed_ms = start_time.elapsed().as_millis() as u64;
+                    let elapsed_s = start_time.elapsed().as_secs_f64().max(0.001);
+                    let fps = frames_encoded as f64 / elapsed_s;
+                    let pct = ((frames_encoded as f64 / target_frames.max(1) as f64) * 100.0)
+                        .min(100.0) as f32;
+                    let rem = target_frames.saturating_sub(frames_encoded);
+                    let eta_ms = if fps > 0.01 {
+                        Some(((rem as f64 / fps) * 1000.0) as u64)
+                    } else {
+                        None
+                    };
+                    on_progress(ProgressUpdate {
+                        frame: frames_encoded,
+                        total_frames: target_frames,
+                        progress_pct: pct,
+                        step: step_label.clone(),
+                        elapsed_ms,
+                        eta_ms,
+                        process_fps: fps,
+                    });
+                    last_progress = Instant::now();
                 }
             }
             if pipeline_err.is_some() {
                 break;
-            }
-            frames_encoded += 1;
-
-            if last_progress.elapsed() >= Duration::from_millis(100) || frames_encoded == target_frames {
-                let elapsed_ms = start_time.elapsed().as_millis() as u64;
-                let elapsed_s = start_time.elapsed().as_secs_f64().max(0.001);
-                let fps = frames_encoded as f64 / elapsed_s;
-                let pct = ((frames_encoded as f64 / target_frames.max(1) as f64) * 100.0)
-                    .min(100.0) as f32;
-                let rem = target_frames.saturating_sub(frames_encoded);
-                let eta_ms = if fps > 0.01 {
-                    Some(((rem as f64 / fps) * 1000.0) as u64)
-                } else {
-                    None
-                };
-                on_progress(ProgressUpdate {
-                    frame: frames_encoded,
-                    total_frames: target_frames,
-                    progress_pct: pct,
-                    step: format!("Encoding {}", codec.display_name()),
-                    elapsed_ms,
-                    eta_ms,
-                    process_fps: fps,
-                });
-                last_progress = Instant::now();
             }
         }
 

@@ -58,6 +58,9 @@ pub enum InputPixelFormat {
     Yuv420p = 2,
     Yuv422p = 3,
     P016 = 4,
+    Bc1 = 5,
+    Bc3 = 6,
+    YcocgDxt5 = 7,
 }
 
 impl InputPixelFormat {
@@ -71,6 +74,10 @@ impl InputPixelFormat {
             }
             InputPixelFormat::Yuv422p => w * h + 2 * ((w + 1) / 2) * h,
             InputPixelFormat::P016 => (w * h + 2 * ((w + 1) / 2) * ((h + 1) / 2)) * 2,
+            InputPixelFormat::Bc1 => ((w + 3) / 4) * ((h + 3) / 4) * 8,
+            InputPixelFormat::Bc3 | InputPixelFormat::YcocgDxt5 => {
+                ((w + 3) / 4) * ((h + 3) / 4) * 16
+            }
         }
     }
 }
@@ -738,6 +745,36 @@ pub struct GpuEncodeSession<'a> {
 impl<'a> GpuEncodeSession<'a> {
     pub fn slot_count(&self) -> usize {
         self.slots.len()
+    }
+
+    pub fn primary_bytes(&self) -> usize {
+        self.primary_bytes
+    }
+
+    pub fn secondary_bytes(&self) -> usize {
+        if self.codec.is_dual_texture() {
+            self.secondary_bytes
+        } else {
+            0
+        }
+    }
+
+    /// Collect completed raw GPU BCn blocks into caller-supplied recycled buffers so the GPU slot
+    /// is unmapped and freed IMMEDIATELY while a multi-frame CPU Snappy worker pool compresses in parallel!
+    pub fn collect_slot_into(
+        &mut self,
+        slot_idx: usize,
+        dst_primary: &mut Vec<u8>,
+        mut dst_secondary: Option<&mut Vec<u8>>,
+    ) -> Result<()> {
+        self.collect_slot_with(slot_idx, |p, s| {
+            dst_primary.resize(p.len(), 0);
+            dst_primary.copy_from_slice(p);
+            if let (Some(sec_src), Some(sec_dst)) = (s, dst_secondary.as_deref_mut()) {
+                sec_dst.resize(sec_src.len(), 0);
+                sec_dst.copy_from_slice(sec_src);
+            }
+        })
     }
 
     /// Return the CUDA VRAM pointer aliasing `slot_idx`'s Vulkan input buffer (zero-copy NVDEC!).

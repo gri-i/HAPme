@@ -338,9 +338,9 @@ fn eval_bc1_3color(p0_in: u32, p1_in: u32, weights: vec3<f32>) -> Bc1Candidate {
     return Bc1Candidate(c0 | (c1 << 16u), indices, total_err);
 }
 
-// Compute optimal RGB565 endpoint pair for a smooth/flat color using 2/3*e0 + 1/3*e1.
-// Returns (q0, q1) ready to pass into eval_bc1_4color (allowing all 16 pixels to pick
-// freely among {pal0, pal1, pal2, pal3} so gentle gradients step smoothly across the block!).
+// O(1) analytic RGB565 endpoint pair for a smooth/flat color using 2/3*e0 + 1/3*e1.
+// For each candidate e0 (3 values), exact optimal e1 is solved algebraically: e1 = 3*c - 2*e0!
+// 7x faster than nested search and covers the full [0..31]/[0..63] range without window limits.
 fn find_single_color_pair_4(c: vec3<f32>, fixed_b5: i32) -> vec2<u32> {
     let base_r = i32(clamp(round(c.x * (31.0 / 255.0)), 0.0, 31.0));
     let base_g = i32(clamp(round(c.y * (63.0 / 255.0)), 0.0, 63.0));
@@ -354,26 +354,24 @@ fn find_single_color_pair_4(c: vec3<f32>, fixed_b5: i32) -> vec2<u32> {
     for (var dr0: i32 = -1; dr0 <= 1; dr0 = dr0 + 1) {
         let r0 = clamp(base_r + dr0, 0, 31);
         let e0 = f32(r0) * (255.0 / 31.0);
-        for (var dr1: i32 = -3; dr1 <= 3; dr1 = dr1 + 1) {
-            let r1 = clamp(base_r + dr1, 0, 31);
-            let e1 = f32(r1) * (255.0 / 31.0);
-            let m = (2.0 * e0 + e1) * (1.0 / 3.0);
-            let err = abs(c.x - m) + 0.005 * abs(f32(r0 - r1));
-            if (err < best_re) { best_re = err; br0 = r0; br1 = r1; }
-        }
+        let target_e1 = 3.0 * c.x - 2.0 * e0;
+        let r1 = clamp(i32(round(target_e1 * (31.0 / 255.0))), 0, 31);
+        let e1 = f32(r1) * (255.0 / 31.0);
+        let m = (2.0 * e0 + e1) * (1.0 / 3.0);
+        let err = abs(c.x - m) + 0.005 * abs(f32(r0 - r1));
+        if (err < best_re) { best_re = err; br0 = r0; br1 = r1; }
     }
 
     var bg0 = base_g; var bg1 = base_g; var best_ge = 1e9;
     for (var dg0: i32 = -1; dg0 <= 1; dg0 = dg0 + 1) {
         let g0 = clamp(base_g + dg0, 0, 63);
         let e0 = f32(g0) * (255.0 / 63.0);
-        for (var dg1: i32 = -3; dg1 <= 3; dg1 = dg1 + 1) {
-            let g1 = clamp(base_g + dg1, 0, 63);
-            let e1 = f32(g1) * (255.0 / 63.0);
-            let m = (2.0 * e0 + e1) * (1.0 / 3.0);
-            let err = abs(c.y - m) + 0.005 * abs(f32(g0 - g1));
-            if (err < best_ge) { best_ge = err; bg0 = g0; bg1 = g1; }
-        }
+        let target_e1 = 3.0 * c.y - 2.0 * e0;
+        let g1 = clamp(i32(round(target_e1 * (63.0 / 255.0))), 0, 63);
+        let e1 = f32(g1) * (255.0 / 63.0);
+        let m = (2.0 * e0 + e1) * (1.0 / 3.0);
+        let err = abs(c.y - m) + 0.005 * abs(f32(g0 - g1));
+        if (err < best_ge) { best_ge = err; bg0 = g0; bg1 = g1; }
     }
 
     var bb0 = base_b; var bb1 = base_b;
@@ -382,13 +380,12 @@ fn find_single_color_pair_4(c: vec3<f32>, fixed_b5: i32) -> vec2<u32> {
         for (var db0: i32 = -1; db0 <= 1; db0 = db0 + 1) {
             let b0 = clamp(base_b + db0, 0, 31);
             let e0 = f32(b0) * (255.0 / 31.0);
-            for (var db1: i32 = -3; db1 <= 3; db1 = db1 + 1) {
-                let b1 = clamp(base_b + db1, 0, 31);
-                let e1 = f32(b1) * (255.0 / 31.0);
-                let m = (2.0 * e0 + e1) * (1.0 / 3.0);
-                let err = abs(c.z - m) + 0.005 * abs(f32(b0 - b1));
-                if (err < best_be) { best_be = err; bb0 = b0; bb1 = b1; }
-            }
+            let target_e1 = 3.0 * c.z - 2.0 * e0;
+            let b1 = clamp(i32(round(target_e1 * (31.0 / 255.0))), 0, 31);
+            let e1 = f32(b1) * (255.0 / 31.0);
+            let m = (2.0 * e0 + e1) * (1.0 / 3.0);
+            let err = abs(c.z - m) + 0.005 * abs(f32(b0 - b1));
+            if (err < best_be) { best_be = err; bb0 = b0; bb1 = b1; }
         }
     }
 
@@ -397,8 +394,7 @@ fn find_single_color_pair_4(c: vec3<f32>, fixed_b5: i32) -> vec2<u32> {
     return vec2<u32>(q0, q1);
 }
 
-// Optimal RGB565 endpoint pair for 3-color mode (pal2 = (e0 + e1) / 2) — gives
-// exact half-steps between 5-bit/6-bit RGB565 levels, slashing gradient banding in HAP!
+// O(1) analytic RGB565 endpoint pair for 3-color mode (pal2 = (e0 + e1) / 2 -> e1 = 2*c - e0).
 fn find_single_color_pair_3(c: vec3<f32>) -> vec2<u32> {
     let base_r = i32(clamp(round(c.x * (31.0 / 255.0)), 0.0, 31.0));
     let base_g = i32(clamp(round(c.y * (63.0 / 255.0)), 0.0, 63.0));
@@ -408,39 +404,33 @@ fn find_single_color_pair_3(c: vec3<f32>) -> vec2<u32> {
     for (var dr0: i32 = -1; dr0 <= 1; dr0 = dr0 + 1) {
         let r0 = clamp(base_r + dr0, 0, 31);
         let e0 = f32(r0) * (255.0 / 31.0);
-        for (var dr1: i32 = -2; dr1 <= 2; dr1 = dr1 + 1) {
-            let r1 = clamp(base_r + dr1, 0, 31);
-            let e1 = f32(r1) * (255.0 / 31.0);
-            let m = (e0 + e1) * 0.5;
-            let err = abs(c.x - m) + 0.005 * abs(f32(r0 - r1));
-            if (err < best_re) { best_re = err; br0 = r0; br1 = r1; }
-        }
+        let r1 = clamp(i32(round((2.0 * c.x - e0) * (31.0 / 255.0))), 0, 31);
+        let e1 = f32(r1) * (255.0 / 31.0);
+        let m = (e0 + e1) * 0.5;
+        let err = abs(c.x - m) + 0.005 * abs(f32(r0 - r1));
+        if (err < best_re) { best_re = err; br0 = r0; br1 = r1; }
     }
 
     var bg0 = base_g; var bg1 = base_g; var best_ge = 1e9;
     for (var dg0: i32 = -1; dg0 <= 1; dg0 = dg0 + 1) {
         let g0 = clamp(base_g + dg0, 0, 63);
         let e0 = f32(g0) * (255.0 / 63.0);
-        for (var dg1: i32 = -2; dg1 <= 2; dg1 = dg1 + 1) {
-            let g1 = clamp(base_g + dg1, 0, 63);
-            let e1 = f32(g1) * (255.0 / 63.0);
-            let m = (e0 + e1) * 0.5;
-            let err = abs(c.y - m) + 0.005 * abs(f32(g0 - g1));
-            if (err < best_ge) { best_ge = err; bg0 = g0; bg1 = g1; }
-        }
+        let g1 = clamp(i32(round((2.0 * c.y - e0) * (63.0 / 255.0))), 0, 63);
+        let e1 = f32(g1) * (255.0 / 63.0);
+        let m = (e0 + e1) * 0.5;
+        let err = abs(c.y - m) + 0.005 * abs(f32(g0 - g1));
+        if (err < best_ge) { best_ge = err; bg0 = g0; bg1 = g1; }
     }
 
     var bb0 = base_b; var bb1 = base_b; var best_be = 1e9;
     for (var db0: i32 = -1; db0 <= 1; db0 = db0 + 1) {
         let b0 = clamp(base_b + db0, 0, 31);
         let e0 = f32(b0) * (255.0 / 31.0);
-        for (var db1: i32 = -2; db1 <= 2; db1 = db1 + 1) {
-            let b1 = clamp(base_b + db1, 0, 31);
-            let e1 = f32(b1) * (255.0 / 31.0);
-            let m = (e0 + e1) * 0.5;
-            let err = abs(c.z - m) + 0.005 * abs(f32(b0 - b1));
-            if (err < best_be) { best_be = err; bb0 = b0; bb1 = b1; }
-        }
+        let b1 = clamp(i32(round((2.0 * c.z - e0) * (31.0 / 255.0))), 0, 31);
+        let e1 = f32(b1) * (255.0 / 31.0);
+        let m = (e0 + e1) * 0.5;
+        let err = abs(c.z - m) + 0.005 * abs(f32(b0 - b1));
+        if (err < best_be) { best_be = err; bb0 = b0; bb1 = b1; }
     }
 
     let q0 = (u32(br0) << 11u) | (u32(bg0) << 5u) | u32(bb0);
@@ -644,7 +634,7 @@ fn encode_bc1_from_gcols(weights: vec3<f32>, fixed_b5: i32, allow_3color: bool) 
         }
     }
 
-    // Fast mode finishes after 1 LS refinement (+ quick polish on smooth gradient blocks)
+    // Fast mode finishes after 1 LS refinement!
     if (params.quality == 0u) {
         let c0_cur = best.word0 & 0xFFFFu;
         let c1_cur = (best.word0 >> 16u) & 0xFFFFu;
@@ -654,9 +644,6 @@ fn encode_bc1_from_gcols(weights: vec3<f32>, fixed_b5: i32, allow_3color: bool) 
                 let cand = eval_bc1_4color(refined.x, refined.y, weights);
                 if (cand.err < best.err) { best = cand; }
             }
-        }
-        if (max_diff < 24.0 && best.err > 2.0) {
-            best = polish_bc1_endpoints(best, weights, fixed_b5, allow_3color);
         }
         return vec2<u32>(best.word0, best.word1);
     }
@@ -793,8 +780,15 @@ fn encode_bc1_from_gcols(weights: vec3<f32>, fixed_b5: i32, allow_3color: bool) 
         }
     }
 
-    // 5. Greedy +/-1 RGB565 endpoint coordinate polish (eliminates rounding & gradient banding!)
-    if (best.err > 1.0) {
+    // 5. Greedy +/-1 RGB565 endpoint coordinate polish:
+    //    - Normal: smooth gradient blocks (max_diff < 24) & high-error edges (> 48)
+    //    - Slow  : all blocks with err > 1.0 (up to 2 passes)
+    let want_polish = select(
+        (max_diff < 24.0 && best.err > 2.0) || best.err > 48.0,
+        best.err > 1.0,
+        params.quality == 2u
+    );
+    if (want_polish) {
         let prev_err = best.err;
         best = polish_bc1_endpoints(best, weights, fixed_b5, allow_3color);
         if (params.quality == 2u && best.err < prev_err && best.err > 1.0) {
