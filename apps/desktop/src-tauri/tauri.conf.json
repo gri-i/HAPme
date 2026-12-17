@@ -42,7 +42,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY2NjAwOEJGNDZDNDBEQTYKUldTbURjUkd2d2hnWnJYNmk1Sy9oVEhSZ2I2NW1tT0FQUFBzbFBVZzlkUVJkSEZ0d3RTbTFvOEcK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBCMkFBOEFENjg3MTA0NzAKUldSd0JIRm9yYWdxQytMRERyUjhPL1QreDdNa25qUjF3QlZLQUlPSWlwMGFFUDRMWEpTUEZvVWwK",
       "endpoints": [
         "https://github.com/gri-i/HAPme/releases/latest/download/latest.json"
       ],
