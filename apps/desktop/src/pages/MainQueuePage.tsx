@@ -62,7 +62,7 @@ export const MainQueuePage: React.FC = () => {
   // Modals & Auto-Updater
   const [editOpen, setEditOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.2.0");
+  const [appVersion, setAppVersion] = useState("0.2.1");
   const [availableUpdate, setAvailableUpdate] = useState<{
     version: string;
     notes: string | null;
@@ -454,11 +454,11 @@ export const MainQueuePage: React.FC = () => {
       )}
 
       {/* Main Split: Render Queue Network Canvas (left) + TD Parameter Inspector (right) */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[1fr_340px]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[1fr_296px] xl:grid-cols-[1fr_340px]">
         {/* Render Queue Pane */}
         <div className="flex min-h-0 flex-col">
           {/* TD Pane Header */}
-          <div className="flex h-[24px] shrink-0 items-center justify-between border-b border-[var(--td-divider)] bg-[var(--td-header)] px-2.5 select-none">
+          <div className="flex min-h-[28px] shrink-0 items-center justify-between border-b border-[var(--td-divider)] bg-[var(--td-header)] px-2.5 py-1 select-none">
             <div className="flex items-center gap-2 font-mono text-2xs text-[var(--td-label)]">
               <span className="inline-block h-2 w-2 rounded-[1px] bg-[var(--td-op-top)]" />
               <span>/hapme/</span>
@@ -687,7 +687,7 @@ export const MainQueuePage: React.FC = () => {
       </div>
 
       {/* Bottom TouchDesigner Timeline / Status Bar */}
-      <footer className="flex h-[28px] shrink-0 items-center justify-between border-t border-[var(--td-divider)] bg-[var(--td-header)] px-3 font-mono text-2xs text-[var(--td-label)] select-none">
+      <footer className="flex min-h-[30px] shrink-0 items-center justify-between border-t border-[var(--td-divider)] bg-[var(--td-header)] px-3 py-1 font-mono text-2xs text-[var(--td-label)] select-none">
         <div className="flex items-center gap-2">
           <span className="rounded-[2px] border border-[var(--td-border)] bg-[var(--td-field)] px-2 py-0.5 tabular-nums text-[var(--td-active)]">
             {isRunning ? (isPaused ? "PAUSED" : "COOKING") : "READY"}

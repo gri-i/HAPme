@@ -928,6 +928,25 @@ fn main() {
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from(".hapme_data"));
             app.manage(SharedState::load_or_default(data_dir));
+
+            // Fit compact initial window cleanly to the active monitor's OS scaling & work area
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(Some(mon)) = win.current_monitor() {
+                    let scale = mon.scale_factor().max(1.0);
+                    let work = mon.work_area();
+                    let avail_w = (work.size.width as f64) / scale;
+                    let avail_h = (work.size.height as f64) / scale;
+
+                    let min_w = 760.0_f64.min((avail_w * 0.9).floor()).max(560.0);
+                    let min_h = 520.0_f64.min((avail_h * 0.9).floor()).max(420.0);
+                    let target_w = 960.0_f64.min((avail_w * 0.85).floor()).max(min_w);
+                    let target_h = 620.0_f64.min((avail_h * 0.85).floor()).max(min_h);
+
+                    let _ = win.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+                    let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
+                    let _ = win.center();
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

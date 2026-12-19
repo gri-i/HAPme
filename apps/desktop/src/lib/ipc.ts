@@ -334,7 +334,7 @@ export const api = {
     if (!isTauriDesktop()) {
       return {
         available: false,
-        current_version: "0.2.0",
+        current_version: "0.2.1",
         version: null,
         notes: null,
         date: null,

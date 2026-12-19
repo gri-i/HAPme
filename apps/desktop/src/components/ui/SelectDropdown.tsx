@@ -33,7 +33,7 @@ export const SelectDropdown: React.FC<SelectDropdownProps> = ({
   size = "sm",
   className = "",
 }) => {
-  const heightCls = size === "sm" ? "h-[26px] text-xs" : "h-[30px] text-sm";
+  const heightCls = size === "sm" ? "h-[28px] text-xs" : "h-[32px] text-sm";
 
   return (
     <SelectPrimitive.Root

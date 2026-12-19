@@ -12,7 +12,7 @@ export interface MenuBarProps {
 
 export const MenuBar: React.FC<MenuBarProps> = ({ items }) => {
   return (
-    <header className="flex min-h-[32px] w-full shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--td-divider)] bg-[var(--td-header)] px-2.5 py-1 select-none">
+    <header className="flex min-h-[36px] w-full shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--td-divider)] bg-[var(--td-header)] px-2.5 py-1 select-none">
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-1.5 pr-2 border-r border-[var(--td-divider)]">
           <span

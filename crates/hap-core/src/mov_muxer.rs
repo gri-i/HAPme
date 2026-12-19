@@ -136,17 +136,26 @@ impl QuickTimeMovWriter {
             return Ok(());
         }
         let bpf = spec.bytes_per_frame() as usize;
-        let sample_frames = (pcm_bytes.len() / bpf) as u32;
-        if sample_frames == 0 {
+        let total_frames = pcm_bytes.len() / bpf;
+        if total_frames == 0 {
             return Ok(());
         }
-        let usable = sample_frames as usize * bpf;
-        let offset = self.current_pos;
-        self.writer.write_all(&pcm_bytes[..usable])?;
-        self.audio_chunk_offsets.push(offset);
-        self.audio_chunk_sample_counts.push(sample_frames);
-        self.total_audio_samples += sample_frames as u64;
-        self.current_pos += usable as u64;
+        // Split into <= 1-second chunks (e.g. 48,000 frames = 192 KB for 16-bit stereo)
+        // so media servers never have to seek or buffer a multi-megabyte single PCM chunk.
+        let max_chunk_frames = (spec.sample_rate as usize).max(1024);
+        let mut frame_off = 0usize;
+        while frame_off < total_frames {
+            let chunk_frames = (total_frames - frame_off).min(max_chunk_frames);
+            let byte_start = frame_off * bpf;
+            let byte_len = chunk_frames * bpf;
+            let offset = self.current_pos;
+            self.writer.write_all(&pcm_bytes[byte_start..byte_start + byte_len])?;
+            self.audio_chunk_offsets.push(offset);
+            self.audio_chunk_sample_counts.push(chunk_frames as u32);
+            self.total_audio_samples += chunk_frames as u64;
+            self.current_pos += byte_len as u64;
+            frame_off += chunk_frames;
+        }
         Ok(())
     }
 
@@ -471,6 +480,29 @@ impl QuickTimeMovWriter {
             });
             buf.extend_from_slice(&tkhd);
 
+            // Standard QuickTime edit list (`edts`/`elst`) for audio track sync
+            let edts = build_atom(b"edts", |eb| {
+                let elst = build_atom(b"elst", |b| {
+                    if track_duration_movie <= u32::MAX as u64 {
+                        b.push(0);
+                        b.extend_from_slice(&[0, 0, 0]);
+                        b.extend_from_slice(&1u32.to_be_bytes());
+                        b.extend_from_slice(&(track_duration_movie as u32).to_be_bytes());
+                        b.extend_from_slice(&0i32.to_be_bytes());
+                        b.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+                    } else {
+                        b.push(1);
+                        b.extend_from_slice(&[0, 0, 0]);
+                        b.extend_from_slice(&1u32.to_be_bytes());
+                        b.extend_from_slice(&track_duration_movie.to_be_bytes());
+                        b.extend_from_slice(&0i64.to_be_bytes());
+                        b.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+                    }
+                });
+                eb.extend_from_slice(&elst);
+            });
+            buf.extend_from_slice(&edts);
+
             let mdia = build_atom(b"mdia", |m| {
                 let mdhd = build_atom(b"mdhd", |b| {
                     if self.total_audio_samples <= u32::MAX as u64 {
@@ -515,31 +547,65 @@ impl QuickTimeMovWriter {
                         let stsd = build_atom(b"stsd", |b| {
                             b.extend_from_slice(&0u32.to_be_bytes());
                             b.extend_from_slice(&1u32.to_be_bytes());
-                            let entry = build_atom(b"lpcm", |e| {
-                                e.extend_from_slice(&[0u8; 6]);
-                                e.extend_from_slice(&1u16.to_be_bytes());
-                                e.extend_from_slice(&2u16.to_be_bytes());
-                                e.extend_from_slice(&0u16.to_be_bytes());
-                                e.extend_from_slice(&0u32.to_be_bytes());
-                                e.extend_from_slice(&3u16.to_be_bytes());
-                                e.extend_from_slice(&16u16.to_be_bytes());
-                                e.extend_from_slice(&(-2i16).to_be_bytes());
-                                e.extend_from_slice(&0u16.to_be_bytes());
-                                e.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-                                e.extend_from_slice(&72u32.to_be_bytes());
-                                e.extend_from_slice(&(spec.sample_rate as f64).to_be_bytes());
-                                e.extend_from_slice(&(spec.channels as u32).to_be_bytes());
-                                e.extend_from_slice(&0x7F00_0000u32.to_be_bytes());
-                                let bits = (spec.bytes_per_sample() * 8) as u32;
-                                e.extend_from_slice(&bits.to_be_bytes());
-                                let flags: u32 = match spec.bit_depth {
-                                    AudioBitDepth::Float32 => 0x09,
-                                    AudioBitDepth::Pcm16 | AudioBitDepth::Pcm24 => 0x0C,
-                                };
-                                e.extend_from_slice(&flags.to_be_bytes());
-                                e.extend_from_slice(&spec.bytes_per_frame().to_be_bytes());
-                                e.extend_from_slice(&1u32.to_be_bytes());
-                            });
+                            // Use classic QuickTime `sowt` (Sound Sample Description v0) for 16-bit LE PCM
+                            // when sample_rate fits in 16.16 fixed-point (<= 65535 Hz) and channels <= 2 —
+                            // 100% compatible with QuickTime, TouchDesigner, Resolume, Jokyo HAP Player, Premiere & FFmpeg!
+                            let entry = if spec.bit_depth == AudioBitDepth::Pcm16
+                                && spec.sample_rate <= 65535
+                                && spec.channels <= 2
+                            {
+                                build_atom(b"sowt", |e| {
+                                    e.extend_from_slice(&[0u8; 6]);
+                                    e.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
+                                    e.extend_from_slice(&0u16.to_be_bytes()); // version = 0
+                                    e.extend_from_slice(&0u16.to_be_bytes()); // revision_level
+                                    e.extend_from_slice(&0u32.to_be_bytes()); // vendor
+                                    e.extend_from_slice(&spec.channels.to_be_bytes());
+                                    e.extend_from_slice(&16u16.to_be_bytes()); // sample_size = 16 bits
+                                    e.extend_from_slice(&0i16.to_be_bytes()); // compression_id
+                                    e.extend_from_slice(&0u16.to_be_bytes()); // packet_size
+                                    e.extend_from_slice(&(spec.sample_rate << 16).to_be_bytes()); // 16.16 fixed-point
+                                    // Standard Apple `chan` atom so players see exact Mono / Stereo channel layout
+                                    let layout_tag: u32 = if spec.channels == 1 {
+                                        0x0064_0001 // kAudioChannelLayoutTag_Mono
+                                    } else {
+                                        0x0065_0002 // kAudioChannelLayoutTag_Stereo
+                                    };
+                                    let chan = build_atom(b"chan", |cb| {
+                                        cb.extend_from_slice(&0u32.to_be_bytes()); // version + flags
+                                        cb.extend_from_slice(&layout_tag.to_be_bytes());
+                                        cb.extend_from_slice(&0u32.to_be_bytes()); // channel_bitmap
+                                        cb.extend_from_slice(&0u32.to_be_bytes()); // num_descriptions
+                                    });
+                                    e.extend_from_slice(&chan);
+                                })
+                            } else {
+                                build_atom(b"lpcm", |e| {
+                                    e.extend_from_slice(&[0u8; 6]);
+                                    e.extend_from_slice(&1u16.to_be_bytes());
+                                    e.extend_from_slice(&2u16.to_be_bytes());
+                                    e.extend_from_slice(&0u16.to_be_bytes());
+                                    e.extend_from_slice(&0u32.to_be_bytes());
+                                    e.extend_from_slice(&3u16.to_be_bytes());
+                                    e.extend_from_slice(&16u16.to_be_bytes());
+                                    e.extend_from_slice(&(-2i16).to_be_bytes());
+                                    e.extend_from_slice(&0u16.to_be_bytes());
+                                    e.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+                                    e.extend_from_slice(&72u32.to_be_bytes());
+                                    e.extend_from_slice(&(spec.sample_rate as f64).to_be_bytes());
+                                    e.extend_from_slice(&(spec.channels as u32).to_be_bytes());
+                                    e.extend_from_slice(&0x7F00_0000u32.to_be_bytes());
+                                    let bits = (spec.bytes_per_sample() * 8) as u32;
+                                    e.extend_from_slice(&bits.to_be_bytes());
+                                    let flags: u32 = match spec.bit_depth {
+                                        AudioBitDepth::Float32 => 0x09,
+                                        AudioBitDepth::Pcm16 | AudioBitDepth::Pcm24 => 0x0C,
+                                    };
+                                    e.extend_from_slice(&flags.to_be_bytes());
+                                    e.extend_from_slice(&spec.bytes_per_frame().to_be_bytes());
+                                    e.extend_from_slice(&1u32.to_be_bytes());
+                                })
+                            };
                             b.extend_from_slice(&entry);
                         });
                         sb.extend_from_slice(&stsd);

@@ -24,15 +24,15 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: "h-[24px] px-2.5 text-xs gap-1.5 rounded-[2px]",
-  md: "h-[28px] px-3 text-xs gap-1.5 rounded-[2px]",
-  lg: "h-[34px] px-4 text-sm gap-2 rounded-[3px]",
+  sm: "h-[28px] px-2.5 text-xs gap-1.5 rounded-[2px]",
+  md: "h-[32px] px-3 text-xs gap-1.5 rounded-[2px]",
+  lg: "h-[38px] px-4 text-sm gap-2 rounded-[3px]",
 };
 
 const ICON_SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: "h-[24px] w-[24px] p-0 rounded-[2px]",
-  md: "h-[28px] w-[28px] p-0 rounded-[2px]",
-  lg: "h-[34px] w-[34px] p-0 rounded-[3px]",
+  sm: "h-[28px] w-[28px] p-0 rounded-[2px]",
+  md: "h-[32px] w-[32px] p-0 rounded-[2px]",
+  lg: "h-[38px] w-[38px] p-0 rounded-[3px]",
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(

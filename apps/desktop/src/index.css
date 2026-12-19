@@ -73,23 +73,23 @@
   --color-crop-5: var(--td-op-mat);
   --color-crop-6: var(--td-op-sop);
 
-  /* Typography */
+  /* Typography (+2px / ~+2pt larger workstation readability) */
   --font-sans: "Segoe UI", "Inter", "Noto Sans", system-ui, sans-serif;
   --font-mono: "Consolas", "JetBrains Mono", "SFMono-Regular", monospace;
-  --text-2xs: 0.6875rem;
-  --leading-2xs: 0.875rem;
-  --text-xs: 0.75rem;
-  --leading-xs: 1rem;
-  --text-sm: 0.8125rem;
-  --leading-sm: 1.125rem;
-  --text-base: 0.875rem;
-  --leading-base: 1.25rem;
-  --text-lg: 1.125rem;
-  --leading-lg: 1.5rem;
-  --text-xl: 1.5rem;
-  --leading-xl: 1.875rem;
-  --text-display: 2.25rem;
-  --leading-display: 2.625rem;
+  --text-2xs: 0.8125rem;
+  --leading-2xs: 1.0625rem;
+  --text-xs: 0.875rem;
+  --leading-xs: 1.1875rem;
+  --text-sm: 0.9375rem;
+  --leading-sm: 1.3125rem;
+  --text-base: 1rem;
+  --leading-base: 1.4375rem;
+  --text-lg: 1.25rem;
+  --leading-lg: 1.6875rem;
+  --text-xl: 1.625rem;
+  --leading-xl: 2.0625rem;
+  --text-display: 2.375rem;
+  --leading-display: 2.75rem;
 
   /* Crisp workstation radii & elevation */
   --radius-sm: 2px;
@@ -111,8 +111,8 @@
     background-color: var(--td-canvas);
     color: var(--td-text);
     font-family: var(--font-sans);
-    font-size: 12px;
-    line-height: 1.35;
+    font-size: 14px;
+    line-height: 1.4;
     -webkit-font-smoothing: antialiased;
     color-scheme: dark;
   }
