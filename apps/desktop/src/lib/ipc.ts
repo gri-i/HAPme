@@ -291,6 +291,7 @@ export const api = {
     preferences: AppPreferences;
     gpu_adapters: GpuAdapterInfo[];
     active_gpu: GpuAdapterInfo | null;
+    gpu_ready: boolean;
   }> {
     if (!isTauriDesktop()) {
       return {
@@ -317,6 +318,7 @@ export const api = {
           device_type: "DiscreteGpu",
           vendor_id: 4318,
         },
+        gpu_ready: true,
       };
     }
     return invoke("preferences_get");
@@ -334,7 +336,7 @@ export const api = {
     if (!isTauriDesktop()) {
       return {
         available: false,
-        current_version: "0.2.1",
+        current_version: "0.2.2",
         version: null,
         notes: null,
         date: null,

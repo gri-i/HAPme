@@ -49,6 +49,7 @@ export const MainQueuePage: React.FC = () => {
   });
   const [gpuAdapters, setGpuAdapters] = useState<GpuAdapterInfo[]>([]);
   const [activeGpu, setActiveGpu] = useState<GpuAdapterInfo | null>(null);
+  const [gpuReady, setGpuReady] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -62,7 +63,7 @@ export const MainQueuePage: React.FC = () => {
   // Modals & Auto-Updater
   const [editOpen, setEditOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.2.1");
+  const [appVersion, setAppVersion] = useState("0.2.2");
   const [availableUpdate, setAvailableUpdate] = useState<{
     version: string;
     notes: string | null;
@@ -87,6 +88,7 @@ export const MainQueuePage: React.FC = () => {
       setPreferences(prefRes.preferences);
       setGpuAdapters(prefRes.gpu_adapters);
       setActiveGpu(prefRes.active_gpu);
+      setGpuReady(prefRes.gpu_ready);
       setIsRunning(q.some((t) => t.status === "running"));
     } catch (err) {
       setBanner({ variant: "error", text: String(err) });
@@ -179,6 +181,15 @@ export const MainQueuePage: React.FC = () => {
         setUpdatingState({ stage: ev.stage, pct: ev.pct ?? 0 });
       }
     ).then((u) => unsubs.push(u));
+
+    listenEvent<{
+      active_gpu: GpuAdapterInfo | null;
+      gpu_adapters: GpuAdapterInfo[];
+    }>("gpu:ready", (ev) => {
+      setActiveGpu(ev.active_gpu);
+      setGpuAdapters(ev.gpu_adapters);
+      setGpuReady(true);
+    }).then((u) => unsubs.push(u));
 
     listenEvent<boolean>("queue:idle", () => {
       setIsRunning(false);
@@ -439,7 +450,9 @@ export const MainQueuePage: React.FC = () => {
           <span>
             {activeGpu
               ? `${activeGpu.name} (${activeGpu.backend})`
-              : "CPU Fallback (Rayon)"}
+              : gpuReady
+                ? "CPU Fallback (Rayon)"
+                : "Detecting GPU..."}
           </span>
           <Settings className="h-3 w-3 text-[var(--td-label)]" />
         </button>
@@ -471,8 +484,8 @@ export const MainQueuePage: React.FC = () => {
 
           <main
             className={[
-              "td-network-bg flex min-h-0 flex-1 flex-col overflow-y-auto p-3 transition-colors",
-              dragOver ? "ring-2 ring-inset ring-[var(--td-select)]" : "",
+              "flex min-h-0 flex-1 flex-col overflow-y-auto p-3 transition-colors",
+              dragOver ? "bg-[#2e2b21]" : "bg-[var(--td-canvas)]",
             ].join(" ")}
             onDragOver={(e) => {
               e.preventDefault();
@@ -485,8 +498,8 @@ export const MainQueuePage: React.FC = () => {
             }}
           >
             {tasks.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center rounded-[3px] border border-dashed border-[var(--td-border)] bg-[#232323]/85 p-10 text-center">
-                <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-[3px] border border-[var(--td-border)] bg-[var(--td-header)] text-[var(--td-select)]">
+              <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
+                <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-[3px] bg-[var(--td-header)] text-[var(--td-select)]">
                   <Upload className="h-5 w-5" />
                 </div>
                 <h2 className="text-sm font-semibold text-[var(--td-text)]">
@@ -702,7 +715,7 @@ export const MainQueuePage: React.FC = () => {
           <span>HAP · HAP Q · HAP R (BC7)</span>
           <span className="text-[var(--td-border)]">|</span>
           <span className="text-[var(--td-label)]">
-            {activeGpu ? `${activeGpu.backend} GPU` : "CPU"}
+            {activeGpu ? `${activeGpu.backend} GPU` : gpuReady ? "CPU" : "GPU..."}
           </span>
         </div>
       </footer>

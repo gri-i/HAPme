@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
@@ -120,7 +120,8 @@ struct PersistedState {
 struct SharedState {
     data_path: PathBuf,
     state: Mutex<PersistedState>,
-    gpu: Arc<Option<GpuHapEngine>>,
+    gpu: Arc<OnceLock<Option<GpuHapEngine>>>,
+    gpu_adapters: Arc<OnceLock<Vec<GpuAdapterInfo>>>,
     active_control: Mutex<Option<Arc<RenderControl>>>,
     is_running: Mutex<bool>,
 }
@@ -154,11 +155,11 @@ impl SharedState {
             }
         }
 
-        let gpu = GpuHapEngine::new().ok();
         Self {
             data_path,
             state: Mutex::new(persisted),
-            gpu: Arc::new(gpu),
+            gpu: Arc::new(OnceLock::new()),
+            gpu_adapters: Arc::new(OnceLock::new()),
             active_control: Mutex::new(None),
             is_running: Mutex::new(false),
         }
@@ -653,11 +654,12 @@ fn queue_start(app: AppHandle, shared: State<SharedState>) -> Result<bool, Strin
                 serde_json::json!({ "task_id": task_id, "status": "running" }),
             );
 
-            let gpu_arc = Arc::clone(&app_handle.state::<SharedState>().gpu);
+            let gpu_cell = Arc::clone(&app_handle.state::<SharedState>().gpu);
+            let gpu_opt = gpu_cell.get_or_init(|| GpuHapEngine::new().ok());
             let app_prog = app_handle.clone();
             let tid_prog = task_id.clone();
 
-            let result = encode_video(&cfg, gpu_arc.as_ref().as_ref(), Arc::clone(&ctrl), |p| {
+            let result = encode_video(&cfg, gpu_opt.as_ref(), Arc::clone(&ctrl), |p| {
                 {
                     let state_ref = app_prog.state::<SharedState>();
                     if let Ok(mut st) = state_ref.state.lock() {
@@ -820,16 +822,23 @@ struct PreferencesPayload {
     preferences: AppPreferences,
     gpu_adapters: Vec<GpuAdapterInfo>,
     active_gpu: Option<GpuAdapterInfo>,
+    gpu_ready: bool,
 }
 
 #[tauri::command]
 fn preferences_get(shared: State<SharedState>) -> Result<PreferencesPayload, String> {
     let st = shared.state.lock().map_err(|e| e.to_string())?;
-    let active_gpu = shared.gpu.as_ref().as_ref().map(|g| g.adapter_info.clone());
+    let gpu_slot = shared.gpu.get();
+    let adapters_slot = shared.gpu_adapters.get();
+    let active_gpu = gpu_slot
+        .and_then(|opt| opt.as_ref())
+        .map(|g| g.adapter_info.clone());
+    let gpu_adapters = adapters_slot.cloned().unwrap_or_default();
     Ok(PreferencesPayload {
         preferences: st.preferences.clone(),
-        gpu_adapters: list_gpu_adapters(),
+        gpu_adapters,
         active_gpu,
+        gpu_ready: gpu_slot.is_some() && adapters_slot.is_some(),
     })
 }
 
@@ -927,7 +936,25 @@ fn main() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from(".hapme_data"));
-            app.manage(SharedState::load_or_default(data_dir));
+            let shared = SharedState::load_or_default(data_dir);
+            let gpu_cell = Arc::clone(&shared.gpu);
+            let adapters_cell = Arc::clone(&shared.gpu_adapters);
+            app.manage(shared);
+
+            // Warm up GPU compute pipelines, CUDA/NVDEC context, and adapter list off the startup critical path
+            let app_gpu = app.handle().clone();
+            thread::spawn(move || {
+                let gpu_opt = gpu_cell.get_or_init(|| GpuHapEngine::new().ok());
+                let adapters = adapters_cell.get_or_init(list_gpu_adapters);
+                let active_gpu = gpu_opt.as_ref().map(|g| g.adapter_info.clone());
+                let _ = app_gpu.emit(
+                    "gpu:ready",
+                    serde_json::json!({
+                        "active_gpu": active_gpu,
+                        "gpu_adapters": adapters,
+                    }),
+                );
+            });
 
             // Fit compact initial window cleanly to the active monitor's OS scaling & work area
             if let Some(win) = app.get_webview_window("main") {
