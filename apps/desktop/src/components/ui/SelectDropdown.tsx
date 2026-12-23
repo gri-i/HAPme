@@ -45,7 +45,7 @@ export const SelectDropdown: React.FC<SelectDropdownProps> = ({
         aria-label={ariaLabel}
         aria-invalid={invalid || undefined}
         className={[
-          "inline-flex w-full items-center justify-between gap-2 rounded-sm border px-2.5",
+          "inline-flex min-w-0 w-full items-center justify-between gap-2 overflow-hidden rounded-sm border px-2.5",
           "bg-surface-elevated text-text transition-colors duration-fast ease-studio",
           invalid ? "border-danger" : "border-border-input hover:bg-surface",
           "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
@@ -54,13 +54,15 @@ export const SelectDropdown: React.FC<SelectDropdownProps> = ({
           className,
         ].join(" ")}
       >
-        <SelectPrimitive.Value
-          placeholder={
-            <span className={mixed ? "italic text-text-muted" : "text-text-muted"}>
-              {mixed ? "— Mixed —" : placeholder}
-            </span>
-          }
-        />
+        <span className="min-w-0 flex-1 truncate text-left">
+          <SelectPrimitive.Value
+            placeholder={
+              <span className={mixed ? "italic text-text-muted" : "text-text-muted"}>
+                {mixed ? "— Mixed —" : placeholder}
+              </span>
+            }
+          />
+        </span>
         <SelectPrimitive.Icon asChild>
           <ChevronDown className="h-3.5 w-3.5 text-text-muted shrink-0" aria-hidden="true" />
         </SelectPrimitive.Icon>

@@ -59,10 +59,8 @@ export const AudioRoutingMatrix: React.FC<AudioRoutingMatrixProps> = ({
         />
         {onAttachExternalWav && (
           <Button variant="secondary" size="sm" onClick={onAttachExternalWav}>
-            <span className="inline-flex items-center gap-1">
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              WAV
-            </span>
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            WAV
           </Button>
         )}
       </div>

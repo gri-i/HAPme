@@ -89,7 +89,7 @@ export const QueueTaskCard: React.FC<QueueTaskCardProps> = ({
         if (e.key === "Enter" && onDoubleClick) onDoubleClick();
       }}
       className={[
-        "rounded-[3px] border shadow-card transition-colors duration-fast ease-studio select-none",
+        "min-w-0 w-full overflow-hidden rounded-[3px] border shadow-card transition-colors duration-fast ease-studio select-none",
         cardSurface,
         selected
           ? "!border-[var(--td-select)] shadow-[0_0_0_1px_rgba(230,184,48,0.38),0_2px_6px_rgba(0,0,0,0.45)]"
@@ -97,7 +97,7 @@ export const QueueTaskCard: React.FC<QueueTaskCardProps> = ({
       ].join(" ")}
     >
       {/* Header row */}
-      <div className="flex items-center gap-2.5 px-2.5 py-2">
+      <div className="flex min-w-0 items-center gap-2 px-2.5 py-2">
         <button
           type="button"
           aria-expanded={expanded}
@@ -106,7 +106,7 @@ export const QueueTaskCard: React.FC<QueueTaskCardProps> = ({
             e.stopPropagation();
             onToggleExpand();
           }}
-          className="rounded-[2px] p-0.5 text-[var(--td-label)] hover:bg-[var(--td-hover)] hover:text-[var(--td-text)]"
+          className="shrink-0 rounded-[2px] p-0.5 text-[var(--td-label)] hover:bg-[var(--td-hover)] hover:text-[var(--td-text)]"
         >
           {expanded ? (
             <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -115,11 +115,14 @@ export const QueueTaskCard: React.FC<QueueTaskCardProps> = ({
           )}
         </button>
 
-        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--td-text)]">
+        <span
+          title={filename}
+          className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--td-text)]"
+        >
           {filename}
         </span>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Film
             className={[
               "h-3.5 w-3.5",
@@ -136,7 +139,7 @@ export const QueueTaskCard: React.FC<QueueTaskCardProps> = ({
           />
         </div>
 
-        <div className="w-40 shrink-0">
+        <div className="w-24 sm:w-32 shrink-0">
           <ProgressBar value={progressPct} status={status} size="md" />
         </div>
 
@@ -147,28 +150,31 @@ export const QueueTaskCard: React.FC<QueueTaskCardProps> = ({
       {expanded && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="grid grid-cols-1 gap-3 border-t border-[var(--td-divider)] bg-[var(--td-surface-alt)] px-3.5 py-2.5 sm:grid-cols-2"
+          className="grid grid-cols-1 gap-3 border-t border-[var(--td-divider)] bg-[var(--td-surface-alt)] px-3 py-2.5 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]"
         >
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span className="w-14 shrink-0 text-xs text-text-muted">Preset</span>
-              <SelectDropdown
-                value={presetValue}
-                onValueChange={onPresetChange}
-                options={presetOptions}
-                ariaLabel={`Preset for ${filename}`}
-                size="sm"
-              />
+          <div className="min-w-0 space-y-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="w-12 shrink-0 text-xs text-text-muted">Preset</span>
+              <div className="min-w-0 flex-1">
+                <SelectDropdown
+                  value={presetValue}
+                  onValueChange={onPresetChange}
+                  options={presetOptions}
+                  ariaLabel={`Preset for ${filename}`}
+                  size="sm"
+                />
+              </div>
             </div>
 
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <span className="block text-xs text-text-muted">Target file(s)</span>
               {targetFiles.map((path) => (
                 <button
                   key={path}
                   type="button"
+                  title={path}
                   onClick={() => onTargetClick?.(path)}
-                  className="block max-w-full truncate text-left font-mono text-xs text-link hover:underline"
+                  className="block w-full break-all text-left font-mono text-xs text-link hover:underline"
                 >
                   {path}
                 </button>
@@ -176,19 +182,19 @@ export const QueueTaskCard: React.FC<QueueTaskCardProps> = ({
             </div>
           </div>
 
-          <dl className="grid grid-cols-[96px_1fr] gap-y-1 text-xs">
+          <dl className="min-w-0 grid grid-cols-[88px_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs content-start">
             <dt className="text-text-muted">Step</dt>
-            <dd className="truncate text-text">{stepLabel}</dd>
+            <dd className="min-w-0 break-words text-text">{stepLabel}</dd>
             <dt className="text-text-muted">Elapsed</dt>
-            <dd className="font-mono tabular-nums text-text">{elapsedLabel}</dd>
+            <dd className="min-w-0 font-mono tabular-nums text-text">{elapsedLabel}</dd>
             <dt className="text-text-muted">Est. remain</dt>
-            <dd className="font-mono tabular-nums text-text">{etaLabel}</dd>
+            <dd className="min-w-0 font-mono tabular-nums text-text">{etaLabel}</dd>
             <dt className="text-text-muted">Process fps</dt>
-            <dd className="font-mono tabular-nums text-text">{processFpsLabel}</dd>
+            <dd className="min-w-0 font-mono tabular-nums text-text">{processFpsLabel}</dd>
           </dl>
 
           {errorMessage && (
-            <p role="alert" className="sm:col-span-2 text-xs text-danger">
+            <p role="alert" className="sm:col-span-2 min-w-0 break-words text-xs text-danger">
               {errorMessage}
             </p>
           )}

@@ -172,7 +172,12 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                   <Cpu className="h-4 w-4 text-accent" />
                   <span>GPU Acceleration Engine</span>
                 </div>
-                {activeGpu ? (
+                {draft.compute_backend === "cpu_fallback" ? (
+                  <InfoBanner variant="warning">
+                    <strong>CPU Fallback (Rayon Multi-core)</strong> — GPU compute is bypassed;
+                    encoding will run on CPU threads.
+                  </InfoBanner>
+                ) : activeGpu ? (
                   <InfoBanner variant="success">
                     <strong>Active GPU: {activeGpu.name}</strong> — Backend: {activeGpu.backend} ({activeGpu.device_type}), triple-buffered async compute + Rayon parallel Snappy.
                   </InfoBanner>

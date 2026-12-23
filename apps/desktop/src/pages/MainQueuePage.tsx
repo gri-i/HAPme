@@ -21,6 +21,7 @@ import {
   MenuBar,
   ProgressStatus,
   QueueTaskCard,
+  SelectDropdown,
 } from "../components/ui";
 import { api, isTauriDesktop, listenEvent } from "../lib/ipc";
 import {
@@ -63,7 +64,7 @@ export const MainQueuePage: React.FC = () => {
   // Modals & Auto-Updater
   const [editOpen, setEditOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.2.2");
+  const [appVersion, setAppVersion] = useState("0.2.3");
   const [availableUpdate, setAvailableUpdate] = useState<{
     version: string;
     notes: string | null;
@@ -302,9 +303,39 @@ export const MainQueuePage: React.FC = () => {
   };
 
   const handlePresetChangeOnCard = async (taskId: string, presetId: string) => {
-    if (!isTauriDesktop()) return;
-    const updated = await api.taskApplyPreset(taskId, presetId);
-    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    setSelectedIds((prev) => (prev.includes(taskId) ? prev : [taskId]));
+    if (!isTauriDesktop()) {
+      const preset = presets.find((p) => p.id === presetId);
+      if (preset) {
+        setTasks((prev) =>
+          prev.map((t) =>
+            t.id === taskId
+              ? {
+                  ...t,
+                  preset_id: preset.id,
+                  is_custom_modified: false,
+                  settings: {
+                    ...t.settings,
+                    codec: preset.codec,
+                    quality: preset.quality,
+                    snappy: preset.snappy,
+                    chunks: preset.chunks,
+                    smart_render: preset.smart_render,
+                    alpha_conversion: preset.alpha_conversion,
+                  },
+                }
+              : t
+          )
+        );
+      }
+      return;
+    }
+    try {
+      const updated = await api.taskApplyPreset(taskId, presetId);
+      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    } catch (err) {
+      setBanner({ variant: "error", text: `Failed to apply preset: ${String(err)}` });
+    }
   };
 
   const handleSaveTaskEdits = async (
@@ -338,6 +369,24 @@ export const MainQueuePage: React.FC = () => {
   };
 
   const primarySel = selectedTasks[0];
+  const isCpuMode =
+    preferences.compute_backend === "cpu_fallback" || (gpuReady && !activeGpu);
+  const computeLabel =
+    preferences.compute_backend === "cpu_fallback"
+      ? "CPU Fallback (Rayon)"
+      : activeGpu
+        ? `${activeGpu.name} (${activeGpu.backend})`
+        : gpuReady
+          ? "CPU Fallback (Rayon)"
+          : "Detecting GPU...";
+  const computeFooterLabel =
+    preferences.compute_backend === "cpu_fallback"
+      ? "CPU (Rayon)"
+      : activeGpu
+        ? `${activeGpu.backend} GPU`
+        : gpuReady
+          ? "CPU (Rayon)"
+          : "GPU...";
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-bg text-text">
@@ -444,17 +493,20 @@ export const MainQueuePage: React.FC = () => {
         <button
           type="button"
           onClick={() => setPrefsOpen(true)}
-          className="inline-flex items-center gap-2 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-field)] px-2.5 py-1 text-2xs font-mono text-[var(--td-active)] hover:border-[var(--td-select)]"
+          title={computeLabel}
+          className={[
+            "inline-flex min-w-0 max-w-full items-center gap-2 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-field)] px-2.5 py-1 text-2xs font-mono hover:border-[var(--td-select)]",
+            isCpuMode ? "text-[var(--td-warn)]" : "text-[var(--td-active)]",
+          ].join(" ")}
         >
-          <Cpu className="h-3.5 w-3.5 text-[var(--td-op-chop)]" />
-          <span>
-            {activeGpu
-              ? `${activeGpu.name} (${activeGpu.backend})`
-              : gpuReady
-                ? "CPU Fallback (Rayon)"
-                : "Detecting GPU..."}
-          </span>
-          <Settings className="h-3 w-3 text-[var(--td-label)]" />
+          <Cpu
+            className={[
+              "h-3.5 w-3.5 shrink-0",
+              isCpuMode ? "text-[var(--td-warn)]" : "text-[var(--td-op-chop)]",
+            ].join(" ")}
+          />
+          <span className="truncate">{computeLabel}</span>
+          <Settings className="h-3 w-3 shrink-0 text-[var(--td-label)]" />
         </button>
       </div>
 
@@ -466,25 +518,25 @@ export const MainQueuePage: React.FC = () => {
         </div>
       )}
 
-      {/* Main Split: Render Queue Network Canvas (left) + TD Parameter Inspector (right) */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[1fr_296px] xl:grid-cols-[1fr_340px]">
+      {/* Main Split: Render Queue Network Canvas (left) + Rigidly Pinned TD Parameter Inspector (right) */}
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {/* Render Queue Pane */}
-        <div className="flex min-h-0 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {/* TD Pane Header */}
-          <div className="flex min-h-[28px] shrink-0 items-center justify-between border-b border-[var(--td-divider)] bg-[var(--td-header)] px-2.5 py-1 select-none">
-            <div className="flex items-center gap-2 font-mono text-2xs text-[var(--td-label)]">
-              <span className="inline-block h-2 w-2 rounded-[1px] bg-[var(--td-op-top)]" />
-              <span>/hapme/</span>
-              <span className="font-semibold text-[var(--td-text)]">render_queue</span>
+          <div className="flex min-h-[28px] shrink-0 items-center justify-between gap-2 border-b border-[var(--td-divider)] bg-[var(--td-header)] px-2.5 py-1 select-none">
+            <div className="flex min-w-0 items-center gap-2 font-mono text-2xs text-[var(--td-label)]">
+              <span className="inline-block h-2 w-2 shrink-0 rounded-[1px] bg-[var(--td-op-top)]" />
+              <span className="shrink-0">/hapme/</span>
+              <span className="truncate font-semibold text-[var(--td-text)]">render_queue</span>
             </div>
-            <span className="font-mono text-2xs tabular-nums text-[var(--td-muted)]">
+            <span className="shrink-0 font-mono text-2xs tabular-nums text-[var(--td-muted)]">
               {tasks.length} {tasks.length === 1 ? "node" : "nodes"}
             </span>
           </div>
 
           <main
             className={[
-              "flex min-h-0 flex-1 flex-col overflow-y-auto p-3 transition-colors",
+              "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden p-3 transition-colors",
               dragOver ? "bg-[#2e2b21]" : "bg-[var(--td-canvas)]",
             ].join(" ")}
             onDragOver={(e) => {
@@ -559,15 +611,17 @@ export const MainQueuePage: React.FC = () => {
           </main>
         </div>
 
-        {/* Right Parameter Inspector Sidebar (TouchDesigner Parameter Dialog chrome) */}
-        <aside className="flex min-h-0 flex-col border-l border-[var(--td-divider)] bg-[var(--td-panel)]">
-          <div className="flex items-center justify-between border-b border-[var(--td-divider)] bg-[var(--td-header)] px-3 py-2">
-            <div className="min-w-0">
+        {/* Right Parameter Inspector Sidebar — rigidly pinned to the right edge */}
+        <aside className="flex min-h-0 w-[308px] lg:w-[330px] xl:w-[356px] shrink-0 flex-col overflow-hidden border-l border-[var(--td-divider)] bg-[var(--td-panel)]">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--td-divider)] bg-[var(--td-header)] px-3 py-2">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[var(--td-op-top)]" />
-                <h2 className="text-xs font-semibold text-[var(--td-text)]">Parameter Inspector</h2>
+                <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] bg-[var(--td-op-top)]" />
+                <h2 className="truncate text-xs font-semibold text-[var(--td-text)]">
+                  Parameter Inspector
+                </h2>
               </div>
-              <p className="mt-0.5 font-mono text-2xs text-[var(--td-label)]">
+              <p className="mt-0.5 truncate font-mono text-2xs text-[var(--td-label)]">
                 {selectedTasks.length === 0
                   ? "No selection"
                   : `${selectedTasks.length} task${selectedTasks.length > 1 ? "s" : ""} selected`}
@@ -576,6 +630,7 @@ export const MainQueuePage: React.FC = () => {
             <Button
               variant="primary"
               size="sm"
+              className="shrink-0"
               disabled={selectedTasks.length === 0}
               onClick={() => setEditOpen(true)}
             >
@@ -584,7 +639,7 @@ export const MainQueuePage: React.FC = () => {
             </Button>
           </div>
 
-          <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+          <div className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-3 text-xs">
             {!primarySel ? (
               <div className="rounded-[2px] border border-[var(--td-border)] bg-[var(--td-field)] p-4 text-center text-[var(--td-label)]">
                 Select a task in the render queue to inspect source streams and target HAP
@@ -592,40 +647,43 @@ export const MainQueuePage: React.FC = () => {
               </div>
             ) : (
               <>
-                <section className="space-y-2 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-surface-alt)] p-2.5">
+                <section className="min-w-0 space-y-2 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-surface-alt)] p-2.5">
                   <h3 className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-[var(--td-label)]">
-                    <span className="inline-block h-2 w-2 rounded-[1px] bg-[var(--td-op-sop)]" />
+                    <span className="inline-block h-2 w-2 shrink-0 rounded-[1px] bg-[var(--td-op-sop)]" />
                     Source Media
                   </h3>
-                  <div className="truncate rounded-[2px] border border-[var(--td-divider)] bg-[var(--td-field)] px-2 py-1 font-mono text-xs font-medium text-[var(--td-text)]">
+                  <div
+                    title={primarySel.filename}
+                    className="break-all rounded-[2px] border border-[var(--td-divider)] bg-[var(--td-field)] px-2 py-1 font-mono text-xs font-medium text-[var(--td-text)]"
+                  >
                     {primarySel.filename}
                   </div>
-                  <dl className="grid grid-cols-2 gap-y-1 text-xs">
+                  <dl className="grid grid-cols-[102px_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
                     <dt className="text-[var(--td-label)]">Resolution</dt>
-                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                    <dd className="min-w-0 break-words font-mono tabular-nums text-[var(--td-text)]">
                       {primarySel.probe.width}×{primarySel.probe.height}
                     </dd>
                     <dt className="text-[var(--td-label)]">Codec / Format</dt>
-                    <dd className="font-mono text-[var(--td-text)]">
+                    <dd className="min-w-0 break-words font-mono text-[var(--td-text)]">
                       {primarySel.probe.video_codec} ({primarySel.probe.pix_fmt})
                     </dd>
                     <dt className="text-[var(--td-label)]">Frame Rate</dt>
-                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                    <dd className="min-w-0 break-words font-mono tabular-nums text-[var(--td-text)]">
                       {(
                         primarySel.probe.fps_num / Math.max(1, primarySel.probe.fps_den)
                       ).toFixed(2)}{" "}
                       fps
                     </dd>
                     <dt className="text-[var(--td-label)]">Frames</dt>
-                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                    <dd className="min-w-0 break-words font-mono tabular-nums text-[var(--td-text)]">
                       {primarySel.probe.frame_count}
                     </dd>
                     <dt className="text-[var(--td-label)]">Alpha Channel</dt>
-                    <dd className="font-mono text-[var(--td-text)]">
+                    <dd className="min-w-0 break-words font-mono text-[var(--td-text)]">
                       {primarySel.probe.has_alpha ? "Present" : "None"}
                     </dd>
                     <dt className="text-[var(--td-label)]">Audio Streams</dt>
-                    <dd className="font-mono text-[var(--td-op-chop)]">
+                    <dd className="min-w-0 break-words font-mono text-[var(--td-op-chop)]">
                       {primarySel.probe.audio_streams.length > 0
                         ? `${primarySel.probe.audio_streams[0].channels}ch @ ${
                             primarySel.probe.audio_streams[0].sample_rate / 1000
@@ -635,38 +693,51 @@ export const MainQueuePage: React.FC = () => {
                   </dl>
                 </section>
 
-                <section className="space-y-2 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-surface-alt)] p-2.5">
+                <section className="min-w-0 space-y-2 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-surface-alt)] p-2.5">
                   <h3 className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-[var(--td-label)]">
-                    <span className="inline-block h-2 w-2 rounded-[1px] bg-[var(--td-op-top)]" />
+                    <span className="inline-block h-2 w-2 shrink-0 rounded-[1px] bg-[var(--td-op-top)]" />
                     Target HAP Output
                   </h3>
-                  <dl className="grid grid-cols-2 gap-y-1 text-xs">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="w-14 shrink-0 text-xs text-[var(--td-label)]">Preset</span>
+                    <div className="min-w-0 flex-1">
+                      <SelectDropdown
+                        value={primarySel.preset_id ?? undefined}
+                        placeholder="Custom settings"
+                        onValueChange={(pid) => handlePresetChangeOnCard(primarySel.id, pid)}
+                        options={presetOptions}
+                        ariaLabel={`Preset for ${primarySel.filename}`}
+                        size="sm"
+                      />
+                    </div>
+                  </div>
+                  <dl className="grid grid-cols-[108px_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
                     <dt className="text-[var(--td-label)]">Codec</dt>
-                    <dd className="font-mono font-semibold text-[var(--td-select)]">
+                    <dd className="min-w-0 break-words font-mono font-semibold text-[var(--td-select)]">
                       {CODEC_LABELS[primarySel.settings.codec]}
                     </dd>
                     <dt className="text-[var(--td-label)]">Quality</dt>
-                    <dd className="font-mono capitalize text-[var(--td-text)]">
+                    <dd className="min-w-0 break-words font-mono capitalize text-[var(--td-text)]">
                       {primarySel.settings.quality}
                     </dd>
                     <dt className="text-[var(--td-label)]">Snappy / Chunks</dt>
-                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                    <dd className="min-w-0 break-words font-mono tabular-nums text-[var(--td-text)]">
                       {primarySel.settings.snappy
                         ? `On (${primarySel.settings.chunks} chunks)`
                         : "Uncompressed"}
                     </dd>
                     <dt className="text-[var(--td-label)]">Smart Render</dt>
-                    <dd className="font-mono text-[var(--td-mode-expr)]">
+                    <dd className="min-w-0 break-words font-mono text-[var(--td-mode-expr)]">
                       {primarySel.settings.smart_render ? "Enabled" : "Off"}
                     </dd>
                     <dt className="text-[var(--td-label)]">Crops</dt>
-                    <dd className="font-mono tabular-nums text-[var(--td-text)]">
+                    <dd className="min-w-0 break-words font-mono tabular-nums text-[var(--td-text)]">
                       {primarySel.settings.crops.length > 0
                         ? `${primarySel.settings.crops.length} region(s)`
                         : "Full frame"}
                     </dd>
                     <dt className="text-[var(--td-label)]">Audio Export</dt>
-                    <dd className="font-mono text-[var(--td-text)]">
+                    <dd className="min-w-0 break-words font-mono text-[var(--td-text)]">
                       {primarySel.settings.audio.enabled
                         ? `${primarySel.settings.audio.sample_rate / 1000}kHz ${
                             primarySel.settings.audio.bit_depth.toUpperCase()
@@ -676,16 +747,16 @@ export const MainQueuePage: React.FC = () => {
                   </dl>
                 </section>
 
-                <section className="space-y-1.5 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-surface-alt)] p-2.5">
+                <section className="min-w-0 space-y-1.5 rounded-[2px] border border-[var(--td-border)] bg-[var(--td-surface-alt)] p-2.5">
                   <h3 className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-[var(--td-label)]">
-                    <span className="inline-block h-2 w-2 rounded-[1px] bg-[var(--td-op-dat)]" />
+                    <span className="inline-block h-2 w-2 shrink-0 rounded-[1px] bg-[var(--td-op-dat)]" />
                     Output Files ({primarySel.resolved_outputs.length})
                   </h3>
-                  <ul className="space-y-1">
+                  <ul className="min-w-0 space-y-1">
                     {primarySel.resolved_outputs.map((p, i) => (
                       <li
                         key={i}
-                        className="truncate rounded-[2px] border border-[var(--td-divider)] bg-[var(--td-field)] px-2 py-0.5 font-mono text-2xs text-[var(--td-mode-expr)]"
+                        className="break-all rounded-[2px] border border-[var(--td-divider)] bg-[var(--td-field)] px-2 py-1 font-mono text-2xs text-[var(--td-mode-expr)]"
                         title={p}
                       >
                         {p}
@@ -714,8 +785,8 @@ export const MainQueuePage: React.FC = () => {
           <span className="text-[var(--td-border)]">|</span>
           <span>HAP · HAP Q · HAP R (BC7)</span>
           <span className="text-[var(--td-border)]">|</span>
-          <span className="text-[var(--td-label)]">
-            {activeGpu ? `${activeGpu.backend} GPU` : gpuReady ? "CPU" : "GPU..."}
+          <span className={isCpuMode ? "text-[var(--td-warn)]" : "text-[var(--td-label)]"}>
+            {computeFooterLabel}
           </span>
         </div>
       </footer>
@@ -745,6 +816,11 @@ export const MainQueuePage: React.FC = () => {
         onSavePreferences={async (p) => {
           const saved = await api.preferencesSet(p);
           setPreferences(saved);
+          const refreshed = await api.preferencesGet();
+          setPreferences(refreshed.preferences);
+          setGpuAdapters(refreshed.gpu_adapters);
+          setActiveGpu(refreshed.active_gpu);
+          setGpuReady(refreshed.gpu_ready);
         }}
         onSaveRules={async (r) => {
           const saved = await api.conditionalRulesSave(r);

@@ -157,10 +157,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             aria-pressed={snapEnabled}
             onClick={onToggleSnap}
           >
-            <span className="inline-flex items-center gap-1">
-              <Magnet className="h-3.5 w-3.5" aria-hidden="true" />
-              Snap
-            </span>
+            <Magnet className="h-3.5 w-3.5" aria-hidden="true" />
+            Snap
           </Button>
           <Button
             variant={snapMult4Enabled ? "primary" : "secondary"}
@@ -168,17 +166,13 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             aria-pressed={snapMult4Enabled}
             onClick={onToggleSnapMult4}
           >
-            <span className="inline-flex items-center gap-1">
-              <Magnet className="h-3.5 w-3.5" aria-hidden="true" />
-              ×4
-            </span>
+            <Magnet className="h-3.5 w-3.5" aria-hidden="true" />
+            ×4
           </Button>
           {onSnapshot && (
             <Button variant="secondary" size="sm" onClick={onSnapshot}>
-              <span className="inline-flex items-center gap-1">
-                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                Snapshot
-              </span>
+              <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+              Snapshot
             </Button>
           )}
         </div>

@@ -58,7 +58,8 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
       disabled={isDisabled}
       aria-busy={loading || undefined}
       className={[
-        "inline-flex items-center justify-center whitespace-nowrap select-none",
+        "inline-flex flex-row flex-nowrap items-center justify-center whitespace-nowrap leading-none select-none",
+        "[&>svg]:shrink-0",
         "transition-colors duration-fast ease-studio",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
         "disabled:opacity-45 disabled:pointer-events-none",
@@ -69,7 +70,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
       {...rest}
     >
       {loading && <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />}
-      <span>{children}</span>
+      {children}
     </button>
   );
 });
